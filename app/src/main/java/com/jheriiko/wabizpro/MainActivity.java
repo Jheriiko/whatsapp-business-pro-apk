@@ -1,0 +1,1196 @@
+package com.jheriiko.wabizpro;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class MainActivity extends Activity {
+
+    // Paleta oficial oscura estilo WhatsApp
+    private static final int C_BG        = Color.parseColor("#0B141A");
+    private static final int C_HEADER    = Color.parseColor("#1F2C34");
+    private static final int C_PANEL     = Color.parseColor("#202C33");
+    private static final int C_IN_BUB    = Color.parseColor("#202C33");
+    private static final int C_ME_BUB    = Color.parseColor("#005C4B");
+    private static final int C_AI_BUB    = Color.parseColor("#0E4F46");
+    private static final int C_ACCENT    = Color.parseColor("#00A884");
+    private static final int C_TEXT      = Color.parseColor("#E9EDEF");
+    private static final int C_SUB       = Color.parseColor("#8696A0");
+    private static final int C_TICK_READ = Color.parseColor("#53BDEB");
+    private static final int C_WARN      = Color.parseColor("#E5A00D");
+    private static final int C_ERR       = Color.parseColor("#F15C6D");
+    private static final int C_DIV       = Color.parseColor("#222E35");
+    private static final int C_CHIP_BG   = Color.parseColor("#182229");
+    private static final int[] AVATAR_COLORS = {
+        Color.parseColor("#00A884"), Color.parseColor("#0284C7"),
+        Color.parseColor("#7C3AED"), Color.parseColor("#DB2777"),
+        Color.parseColor("#EA580C"), Color.parseColor("#059669")
+    };
+
+    private static final String PREFS = "wabiz_pro_prefs";
+    private static final String K_PHONE_ID = "meta_phone_id";
+    private static final String K_WABA_ID  = "meta_waba_id";
+    private static final String K_TOKEN    = "meta_token";
+    private static final String K_SYNC_URL = "cloud_sync_url";
+    private static final String K_SYNC_KEY = "cloud_sync_key";
+    private static final String K_SYNC_TS  = "cloud_last_ts";
+    private static final String K_PROMPT   = "global_ai_prompt";
+
+    private DbHelper db;
+    private SharedPreferences prefs;
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    private FrameLayout root;
+    private View listScreen;
+    private View chatScreen;
+
+    // List screen refs
+    private TextView statusBanner;
+    private EditText searchBox;
+    private LinearLayout filterBar;
+    private LinearLayout chatsContainer;
+    private String currentFilter = "todos";
+    private String searchQuery = "";
+
+    // Chat screen refs
+    private TextView chatAvatar;
+    private TextView chatTitle;
+    private TextView chatSubtitle;
+    private TextView btnModeToggle;
+    private TextView windowBanner;
+    private ScrollView msgScroll;
+    private LinearLayout msgContainer;
+    private LinearLayout replyBar;
+    private TextView replyBarText;
+    private EditText inputBox;
+
+    private String activeChatId = null;
+    private Models.MessageItem pendingReply = null;
+    private boolean inChat = false;
+
+    private final Runnable syncPoller = new Runnable() {
+        @Override
+        public void run() {
+            String syncUrl = prefs.getString(K_SYNC_URL, "").trim();
+            if (!syncUrl.isEmpty()) {
+                runCloudSync(false);
+            }
+            ui.postDelayed(this, 10000L);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        db = new DbHelper(this);
+        prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(C_BG);
+
+        listScreen = buildListScreen();
+        chatScreen = buildChatScreen();
+        root.addView(listScreen, matchParent());
+        root.addView(chatScreen, matchParent());
+        setContentView(root);
+
+        showList();
+        ui.postDelayed(syncPoller, 2500L);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        ui.removeCallbacks(syncPoller);
+        io.shutdownNow();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (inChat) {
+            showList();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    // ==================== PANTALLA LISTA DE CHATS ====================
+
+    private View buildListScreen() {
+        FrameLayout wrapper = new FrameLayout(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(C_BG);
+
+        // Header
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setBackgroundColor(C_HEADER);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(16), dp(12), dp(10), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("WhatsApp Pro");
+        title.setTextColor(C_TEXT);
+        title.setTextSize(20);
+        title.setTypeface(null, Typeface.BOLD);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnSync = makeHeaderIcon("↻", v -> runCloudSync(true));
+        TextView btnSettings = makeHeaderIcon("⚙", v -> openSettingsDialog());
+        header.addView(btnSync);
+        header.addView(btnSettings);
+        col.addView(header);
+
+        // Status banner (configuración / conexión)
+        statusBanner = new TextView(this);
+        statusBanner.setTextSize(12);
+        statusBanner.setPadding(dp(14), dp(7), dp(14), dp(7));
+        statusBanner.setTextColor(C_TEXT);
+        statusBanner.setOnClickListener(v -> openSettingsDialog());
+        col.addView(statusBanner);
+
+        // Buscador
+        LinearLayout searchWrap = new LinearLayout(this);
+        searchWrap.setPadding(dp(12), dp(8), dp(12), dp(6));
+        searchBox = new EditText(this);
+        searchBox.setHint("Buscar chat, número o etiqueta...");
+        searchBox.setHintTextColor(C_SUB);
+        searchBox.setTextColor(C_TEXT);
+        searchBox.setTextSize(14);
+        searchBox.setSingleLine(true);
+        searchBox.setPadding(dp(16), dp(10), dp(16), dp(10));
+        searchBox.setBackground(roundRect(C_PANEL, dp(22)));
+        searchBox.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                searchQuery = s != null ? s.toString() : "";
+                renderChats();
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        searchWrap.addView(searchBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        col.addView(searchWrap);
+
+        // Chips de filtro
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        filterBar = new LinearLayout(this);
+        filterBar.setOrientation(LinearLayout.HORIZONTAL);
+        filterBar.setPadding(dp(12), dp(2), dp(12), dp(8));
+        hsv.addView(filterBar);
+        col.addView(hsv);
+        renderFilterChips();
+
+        // Lista scrolleable
+        ScrollView sv = new ScrollView(this);
+        chatsContainer = new LinearLayout(this);
+        chatsContainer.setOrientation(LinearLayout.VERTICAL);
+        chatsContainer.setPadding(0, 0, 0, dp(88));
+        sv.addView(chatsContainer);
+        col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        wrapper.addView(col, matchParent());
+
+        // FAB Nuevo chat
+        TextView fab = new TextView(this);
+        fab.setText("+");
+        fab.setTextColor(Color.WHITE);
+        fab.setTextSize(28);
+        fab.setGravity(Gravity.CENTER);
+        fab.setBackground(circle(C_ACCENT));
+        fab.setElevation(dp(6));
+        fab.setOnClickListener(v -> openNewChatDialog());
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM | Gravity.END);
+        flp.setMargins(0, 0, dp(18), dp(20));
+        wrapper.addView(fab, flp);
+
+        return wrapper;
+    }
+
+    private void renderFilterChips() {
+        filterBar.removeAllViews();
+        String[][] defs = {
+            {"todos", "Todos"},
+            {"no_leidos", "No leídos"},
+            {"fijados", "Fijados"},
+            {"ia", "IA Activa"},
+            {"archivados", "Archivados"}
+        };
+        for (String[] d : defs) {
+            final String key = d[0];
+            boolean active = key.equals(currentFilter);
+            TextView chip = new TextView(this);
+            chip.setText(d[1]);
+            chip.setTextSize(12);
+            chip.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+            chip.setTextColor(active ? C_BG : C_TEXT);
+            chip.setPadding(dp(14), dp(6), dp(14), dp(6));
+            chip.setBackground(roundRect(active ? C_ACCENT : C_PANEL, dp(16)));
+            chip.setOnClickListener(v -> {
+                currentFilter = key;
+                renderFilterChips();
+                renderChats();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, dp(8), 0);
+            filterBar.addView(chip, lp);
+        }
+    }
+
+    private void showList() {
+        inChat = false;
+        activeChatId = null;
+        pendingReply = null;
+        chatScreen.setVisibility(View.GONE);
+        listScreen.setVisibility(View.VISIBLE);
+        updateStatusBanner();
+        renderChats();
+    }
+
+    private void updateStatusBanner() {
+        boolean configured = getClient().isConfigured();
+        String syncUrl = prefs.getString(K_SYNC_URL, "").trim();
+        if (!configured) {
+            statusBanner.setVisibility(View.VISIBLE);
+            statusBanner.setBackgroundColor(Color.parseColor("#3B2F0B"));
+            statusBanner.setText("Configura tu Phone Number ID y Access Token de Meta aquí ⚙");
+        } else if (syncUrl.isEmpty()) {
+            statusBanner.setVisibility(View.VISIBLE);
+            statusBanner.setBackgroundColor(Color.parseColor("#132A24"));
+            statusBanner.setText("Cloud API activa (solo envío directo). Añade URL de webhook en ⚙ para recibir en vivo.");
+        } else {
+            statusBanner.setVisibility(View.GONE);
+        }
+    }
+
+    private void renderChats() {
+        chatsContainer.removeAllViews();
+        List<Models.ChatItem> chats = db.getChats(currentFilter, searchQuery);
+        if (chats.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Sin conversaciones aquí.\nPulsa + para escribir a un número por WhatsApp Business Cloud API.");
+            empty.setTextColor(C_SUB);
+            empty.setTextSize(14);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(28), dp(52), dp(28), dp(20));
+            chatsContainer.addView(empty);
+            return;
+        }
+        for (Models.ChatItem ch : chats) {
+            chatsContainer.addView(buildChatRow(ch));
+            View div = new View(this);
+            div.setBackgroundColor(C_DIV);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+            dlp.setMargins(dp(74), 0, dp(12), 0);
+            chatsContainer.addView(div, dlp);
+        }
+    }
+
+    private View buildChatRow(final Models.ChatItem ch) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        row.setOnClickListener(v -> openChat(ch.waId));
+        row.setOnLongClickListener(v -> {
+            openChatOptionsDialog(ch);
+            return true;
+        });
+
+        TextView av = makeAvatar(ch.displayName(), ch.waId, 48);
+        row.addView(av);
+
+        LinearLayout mid = new LinearLayout(this);
+        mid.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        mlp.setMargins(dp(12), 0, dp(8), 0);
+
+        // Fila superior: Nombre + Hora
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView nameTv = new TextView(this);
+        String prefix = ch.pinned ? "📌 " : "";
+        nameTv.setText(prefix + ch.displayName());
+        nameTv.setTextColor(C_TEXT);
+        nameTv.setTextSize(16);
+        nameTv.setTypeface(null, Typeface.BOLD);
+        nameTv.setSingleLine(true);
+        nameTv.setEllipsize(TextUtils.TruncateAt.END);
+        top.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView timeTv = new TextView(this);
+        timeTv.setText(formatShortTime(ch.lastTs));
+        timeTv.setTextColor(ch.unread > 0 ? C_ACCENT : C_SUB);
+        timeTv.setTextSize(12);
+        top.addView(timeTv);
+        mid.addView(top);
+
+        // Fila inferior: Ticks + Preview + Badge IA/Etiqueta + No leídos
+        LinearLayout bot = new LinearLayout(this);
+        bot.setOrientation(LinearLayout.HORIZONTAL);
+        bot.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(3);
+
+        String tick = ("me".equals(ch.lastRole) || "ai".equals(ch.lastRole)) ? tickSymbol(ch.lastStatus) + " " : "";
+        TextView msgTv = new TextView(this);
+        msgTv.setText(tick + (ch.lastMsg.isEmpty() ? "Sin mensajes aún" : ch.lastMsg));
+        msgTv.setTextColor("read".equals(ch.lastStatus) && !tick.isEmpty() ? C_TEXT : C_SUB);
+        msgTv.setTextSize(13);
+        msgTv.setSingleLine(true);
+        msgTv.setEllipsize(TextUtils.TruncateAt.END);
+        bot.addView(msgTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (!ch.label.isEmpty()) {
+            TextView lbl = makeMiniTag(ch.label, Color.parseColor("#1D3549"));
+            bot.addView(lbl);
+        }
+        if ("ai".equals(ch.mode)) {
+            bot.addView(makeMiniTag("IA", C_ME_BUB));
+        }
+        if (ch.muted) {
+            TextView mTv = new TextView(this);
+            mTv.setText("🔇");
+            mTv.setTextSize(11);
+            mTv.setPadding(dp(4), 0, 0, 0);
+            bot.addView(mTv);
+        }
+        if (ch.unread > 0) {
+            TextView badge = new TextView(this);
+            badge.setText(String.valueOf(ch.unread));
+            badge.setTextColor(C_BG);
+            badge.setTextSize(11);
+            badge.setTypeface(null, Typeface.BOLD);
+            badge.setGravity(Gravity.CENTER);
+            badge.setBackground(roundRect(C_ACCENT, dp(12)));
+            badge.setPadding(dp(6), dp(2), dp(6), dp(2));
+            LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ulp.leftMargin = dp(6);
+            bot.addView(badge, ulp);
+        }
+
+        mid.addView(bot, blp);
+        row.addView(mid, mlp);
+        return row;
+    }
+
+    // ==================== PANTALLA CONVERSACIÓN ====================
+
+    private View buildChatScreen() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(C_BG);
+
+        // Header
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setBackgroundColor(C_HEADER);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(6), dp(8), dp(8), dp(8));
+
+        TextView back = makeHeaderIcon("←", v -> showList());
+        header.addView(back);
+
+        chatAvatar = makeAvatar("?", "0", 38);
+        header.addView(chatAvatar);
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ilp.setMargins(dp(10), 0, dp(6), 0);
+
+        chatTitle = new TextView(this);
+        chatTitle.setTextColor(C_TEXT);
+        chatTitle.setTextSize(16);
+        chatTitle.setTypeface(null, Typeface.BOLD);
+        chatTitle.setSingleLine(true);
+        chatTitle.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(chatTitle);
+
+        chatSubtitle = new TextView(this);
+        chatSubtitle.setTextColor(C_SUB);
+        chatSubtitle.setTextSize(11);
+        info.addView(chatSubtitle);
+        info.setOnClickListener(v -> {
+            if (activeChatId != null) openChatPromptDialog(activeChatId);
+        });
+        header.addView(info, ilp);
+
+        btnModeToggle = new TextView(this);
+        btnModeToggle.setTextSize(11);
+        btnModeToggle.setTypeface(null, Typeface.BOLD);
+        btnModeToggle.setTextColor(C_TEXT);
+        btnModeToggle.setPadding(dp(10), dp(6), dp(10), dp(6));
+        btnModeToggle.setBackground(roundRect(C_PANEL, dp(14)));
+        btnModeToggle.setOnClickListener(v -> toggleActiveChatMode());
+        header.addView(btnModeToggle);
+
+        TextView btnTemplates = makeHeaderIcon("📋", v -> openTemplatePicker());
+        header.addView(btnTemplates);
+        col.addView(header);
+
+        // Banner ventana 24h
+        windowBanner = new TextView(this);
+        windowBanner.setTextSize(12);
+        windowBanner.setGravity(Gravity.CENTER);
+        windowBanner.setPadding(dp(10), dp(6), dp(10), dp(6));
+        windowBanner.setOnClickListener(v -> openTemplatePicker());
+        col.addView(windowBanner);
+
+        // Mensajes
+        msgScroll = new ScrollView(this);
+        msgContainer = new LinearLayout(this);
+        msgContainer.setOrientation(LinearLayout.VERTICAL);
+        msgContainer.setPadding(dp(10), dp(8), dp(10), dp(10));
+        msgScroll.addView(msgContainer);
+        col.addView(msgScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Barra de cita (reply preview)
+        replyBar = new LinearLayout(this);
+        replyBar.setOrientation(LinearLayout.HORIZONTAL);
+        replyBar.setBackgroundColor(C_HEADER);
+        replyBar.setGravity(Gravity.CENTER_VERTICAL);
+        replyBar.setPadding(dp(12), dp(6), dp(8), dp(6));
+        replyBar.setVisibility(View.GONE);
+
+        View barAccent = new View(this);
+        barAccent.setBackgroundColor(C_ACCENT);
+        replyBar.addView(barAccent, new LinearLayout.LayoutParams(dp(4), dp(30)));
+
+        replyBarText = new TextView(this);
+        replyBarText.setTextColor(C_TEXT);
+        replyBarText.setTextSize(12);
+        replyBarText.setMaxLines(2);
+        replyBarText.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rlp.setMargins(dp(10), 0, dp(6), 0);
+        replyBar.addView(replyBarText, rlp);
+
+        TextView closeReply = makeHeaderIcon("×", v -> clearReply());
+        replyBar.addView(closeReply);
+        col.addView(replyBar);
+
+        // Composer inferior estilo WhatsApp
+        LinearLayout composer = new LinearLayout(this);
+        composer.setOrientation(LinearLayout.HORIZONTAL);
+        composer.setGravity(Gravity.BOTTOM);
+        composer.setPadding(dp(8), dp(6), dp(8), dp(8));
+        composer.setBackgroundColor(C_BG);
+
+        inputBox = new EditText(this);
+        inputBox.setHint("Mensaje");
+        inputBox.setHintTextColor(C_SUB);
+        inputBox.setTextColor(C_TEXT);
+        inputBox.setTextSize(15);
+        inputBox.setMaxLines(5);
+        inputBox.setPadding(dp(16), dp(10), dp(16), dp(10));
+        inputBox.setBackground(roundRect(C_PANEL, dp(24)));
+        LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        boxLp.rightMargin = dp(8);
+        composer.addView(inputBox, boxLp);
+
+        TextView sendBtn = new TextView(this);
+        sendBtn.setText("➤");
+        sendBtn.setTextColor(Color.WHITE);
+        sendBtn.setTextSize(18);
+        sendBtn.setGravity(Gravity.CENTER);
+        sendBtn.setBackground(circle(C_ACCENT));
+        sendBtn.setOnClickListener(v -> sendCurrentMessage());
+        composer.addView(sendBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
+
+        col.addView(composer);
+        return col;
+    }
+
+    private void openChat(String waId) {
+        activeChatId = waId;
+        inChat = true;
+        clearReply();
+        db.setChatFlag(waId, "unread", 0);
+
+        listScreen.setVisibility(View.GONE);
+        chatScreen.setVisibility(View.VISIBLE);
+        refreshChatHeader();
+        renderMessages(true);
+    }
+
+    private void refreshChatHeader() {
+        if (activeChatId == null) return;
+        Models.ChatItem ch = db.getChat(activeChatId);
+        if (ch == null) return;
+        styleAvatar(chatAvatar, ch.displayName(), ch.waId);
+        chatTitle.setText(ch.displayName());
+
+        boolean isAi = "ai".equals(ch.mode);
+        btnModeToggle.setText(isAi ? "IA ON" : "Manual");
+        btnModeToggle.setBackground(roundRect(isAi ? C_ME_BUB : C_PANEL, dp(14)));
+
+        if (ch.isWindowOpen()) {
+            long hrs = Math.max(1L, ch.windowSecondsLeft() / 3600L);
+            chatSubtitle.setText("+" + ch.waId + " • Ventana 24h: " + hrs + "h");
+            windowBanner.setVisibility(View.GONE);
+        } else {
+            chatSubtitle.setText("+" + ch.waId + " • Sin ventana 24h");
+            windowBanner.setVisibility(View.VISIBLE);
+            windowBanner.setBackgroundColor(Color.parseColor("#3B2F0B"));
+            windowBanner.setTextColor(C_TEXT);
+            windowBanner.setText("Fuera de ventana 24h: pulsa aquí para enviar plantilla aprobada 📋");
+        }
+    }
+
+    private void renderMessages(boolean scrollToBottom) {
+        if (activeChatId == null) return;
+        msgContainer.removeAllViews();
+        List<Models.MessageItem> msgs = db.getMessages(activeChatId);
+        if (msgs.isEmpty()) {
+            TextView hint = new TextView(this);
+            hint.setText("Conversación nueva. Escribe un mensaje o pulsa 📋 para usar una plantilla aprobada de Meta.");
+            hint.setTextColor(C_SUB);
+            hint.setTextSize(13);
+            hint.setGravity(Gravity.CENTER);
+            hint.setPadding(dp(24), dp(36), dp(24), dp(20));
+            msgContainer.addView(hint);
+            return;
+        }
+        String lastDate = "";
+        for (Models.MessageItem m : msgs) {
+            String dLabel = formatDateChip(m.ts);
+            if (!dLabel.equals(lastDate)) {
+                addDateChip(dLabel);
+                lastDate = dLabel;
+            }
+            addMessageBubble(m);
+        }
+        if (scrollToBottom) {
+            msgScroll.post(() -> msgScroll.fullScroll(View.FOCUS_DOWN));
+        }
+    }
+
+    private void addDateChip(String text) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setGravity(Gravity.CENTER);
+        wrap.setPadding(0, dp(8), 0, dp(6));
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(C_SUB);
+        tv.setTextSize(11);
+        tv.setPadding(dp(12), dp(4), dp(12), dp(4));
+        tv.setBackground(roundRect(C_CHIP_BG, dp(10)));
+        wrap.addView(tv);
+        msgContainer.addView(wrap);
+    }
+
+    private void addMessageBubble(final Models.MessageItem m) {
+        boolean outgoing = "me".equals(m.role) || "ai".equals(m.role);
+        int bgColor = "ai".equals(m.role) ? C_AI_BUB : (outgoing ? C_ME_BUB : C_IN_BUB);
+
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setGravity(outgoing ? Gravity.END : Gravity.START);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        olp.topMargin = dp(3);
+        olp.bottomMargin = dp(2);
+
+        LinearLayout bubble = new LinearLayout(this);
+        bubble.setOrientation(LinearLayout.VERTICAL);
+        bubble.setBackground(roundRect(bgColor, dp(12)));
+        bubble.setPadding(dp(10), dp(7), dp(10), dp(6));
+        bubble.setOnLongClickListener(v -> {
+            openMessageActionsDialog(m);
+            return true;
+        });
+
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.setMargins(outgoing ? dp(56) : dp(2), 0, outgoing ? dp(2) : dp(56), 0);
+
+        if ("ai".equals(m.role)) {
+            TextView aiTag = new TextView(this);
+            aiTag.setText("IA");
+            aiTag.setTextColor(Color.parseColor("#8CF0D5"));
+            aiTag.setTextSize(10);
+            aiTag.setTypeface(null, Typeface.BOLD);
+            bubble.addView(aiTag);
+        }
+
+        if (m.replyPreview != null && !m.replyPreview.isEmpty()) {
+            TextView quote = new TextView(this);
+            quote.setText(m.replyPreview);
+            quote.setTextColor(C_SUB);
+            quote.setTextSize(12);
+            quote.setMaxLines(2);
+            quote.setEllipsize(TextUtils.TruncateAt.END);
+            quote.setBackground(roundRect(Color.parseColor("#26000000"), dp(6)));
+            quote.setPadding(dp(8), dp(4), dp(8), dp(4));
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            qlp.bottomMargin = dp(4);
+            bubble.addView(quote, qlp);
+        }
+
+        TextView body = new TextView(this);
+        body.setText(m.text);
+        body.setTextColor(C_TEXT);
+        body.setTextSize(15);
+        bubble.addView(body);
+
+        // Meta: hora + ticks
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.HORIZONTAL);
+        meta.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ml.gravity = Gravity.END;
+        ml.topMargin = dp(2);
+
+        TextView timeTv = new TextView(this);
+        timeTv.setText(formatClock(m.ts));
+        timeTv.setTextColor(Color.parseColor("#B0BEC5"));
+        timeTv.setTextSize(10);
+        meta.addView(timeTv);
+
+        if (outgoing) {
+            TextView tickTv = new TextView(this);
+            tickTv.setText(" " + tickSymbol(m.status));
+            tickTv.setTextSize(11);
+            if ("read".equals(m.status)) tickTv.setTextColor(C_TICK_READ);
+            else if ("failed".equals(m.status)) tickTv.setTextColor(C_ERR);
+            else tickTv.setTextColor(Color.parseColor("#B0BEC5"));
+            meta.addView(tickTv);
+        }
+        bubble.addView(meta, ml);
+        outer.addView(bubble, blp);
+
+        if (m.reaction != null && !m.reaction.isEmpty()) {
+            TextView rx = new TextView(this);
+            rx.setText(m.reaction);
+            rx.setTextSize(12);
+            rx.setBackground(roundRect(C_PANEL, dp(10)));
+            rx.setPadding(dp(6), dp(2), dp(6), dp(2));
+            LinearLayout.LayoutParams rxlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rxlp.topMargin = dp(-4);
+            rxlp.setMargins(outgoing ? 0 : dp(10), dp(-4), outgoing ? dp(10) : 0, 0);
+            outer.addView(rx, rxlp);
+        }
+
+        if ("failed".equals(m.status) && m.error != null && !m.error.isEmpty()) {
+            TextView errTv = new TextView(this);
+            errTv.setText(m.error);
+            errTv.setTextColor(C_ERR);
+            errTv.setTextSize(10);
+            errTv.setPadding(dp(6), dp(1), dp(6), 0);
+            outer.addView(errTv);
+        }
+
+        msgContainer.addView(outer, olp);
+    }
+
+    // ==================== ACCIONES Y API META ====================
+
+    private MetaCloudClient getClient() {
+        return new MetaCloudClient(
+            prefs.getString(K_PHONE_ID, ""),
+            prefs.getString(K_WABA_ID, ""),
+            prefs.getString(K_TOKEN, "")
+        );
+    }
+
+    private void sendCurrentMessage() {
+        if (activeChatId == null) return;
+        String text = inputBox.getText().toString().trim();
+        if (text.isEmpty()) return;
+
+        final String chatId = activeChatId;
+        final String replyId = pendingReply != null ? pendingReply.waMsgId : "";
+        final String replyPrev = pendingReply != null ? pendingReply.text : "";
+
+        inputBox.setText("");
+        clearReply();
+
+        final Models.MessageItem localMsg = new Models.MessageItem();
+        localMsg.waMsgId = "local_" + System.currentTimeMillis();
+        localMsg.chatId = chatId;
+        localMsg.role = "me";
+        localMsg.type = "text";
+        localMsg.text = text;
+        localMsg.replyTo = replyId;
+        localMsg.replyPreview = replyPrev;
+        localMsg.status = "pending";
+        localMsg.ts = System.currentTimeMillis() / 1000L;
+
+        db.saveMessage(localMsg, "", false);
+        renderMessages(true);
+
+        io.execute(() -> {
+            Models.ApiResult res = getClient().sendText(chatId, text, replyId);
+            if (res.ok) {
+                db.deleteMessage(localMsg.waMsgId);
+                localMsg.waMsgId = res.messageId.isEmpty() ? localMsg.waMsgId : res.messageId;
+                localMsg.status = "sent";
+                localMsg.error = "";
+                db.saveMessage(localMsg, "", false);
+            } else {
+                db.updateMessageStatus(localMsg.waMsgId, "failed", res.error);
+            }
+            ui.post(() -> {
+                if (chatId.equals(activeChatId)) renderMessages(true);
+                else renderChats();
+                if (!res.ok) toast("No enviado: " + res.error);
+            });
+        });
+    }
+
+    private void toggleActiveChatMode() {
+        if (activeChatId == null) return;
+        Models.ChatItem ch = db.getChat(activeChatId);
+        if (ch == null) return;
+        String next = "ai".equals(ch.mode) ? "manual" : "ai";
+        db.setChatText(activeChatId, "mode", next);
+        refreshChatHeader();
+        toast("ai".equals(next) ? "Modo IA activado en este chat" : "Modo manual activado");
+    }
+
+    private void clearReply() {
+        pendingReply = null;
+        replyBar.setVisibility(View.GONE);
+        replyBarText.setText("");
+    }
+
+    private void runCloudSync(boolean notify) {
+        String syncUrl = prefs.getString(K_SYNC_URL, "").trim();
+        String syncKey = prefs.getString(K_SYNC_KEY, "").trim();
+        if (syncUrl.isEmpty()) {
+            if (notify) toast("Añade tu URL de webhook en Ajustes ⚙ para sincronizar entrantes");
+            return;
+        }
+        long since = prefs.getLong(K_SYNC_TS, 0L);
+        io.execute(() -> {
+            try {
+                JSONObject res = getClient().syncFromCloudWebhook(syncUrl, syncKey, since);
+                if (res == null) return;
+                int newCount = 0;
+                long maxTs = since;
+                JSONArray msgs = res.optJSONArray("messages");
+                if (msgs != null) {
+                    for (int i = 0; i < msgs.length(); i++) {
+                        JSONObject o = msgs.getJSONObject(i);
+                        Models.MessageItem m = new Models.MessageItem();
+                        m.waMsgId = o.optString("id", "");
+                        m.chatId = MetaCloudClient.sanitizePhone(o.optString("chat", o.optString("from", "")));
+                        m.role = o.optString("role", "in");
+                        m.type = o.optString("type", "text");
+                        m.text = o.optString("text", "");
+                        m.replyTo = o.optString("reply_to", "");
+                        m.status = o.optString("status", "delivered");
+                        m.ts = o.optLong("ts", System.currentTimeMillis() / 1000L);
+                        String cname = o.optString("name", "");
+                        if (m.ts > maxTs) maxTs = m.ts;
+                        db.saveMessage(m, cname, !m.chatId.equals(activeChatId));
+                        newCount++;
+                    }
+                }
+                JSONArray statuses = res.optJSONArray("statuses");
+                if (statuses != null) {
+                    for (int i = 0; i < statuses.length(); i++) {
+                        JSONObject st = statuses.getJSONObject(i);
+                        db.updateMessageStatus(
+                            st.optString("id", ""),
+                            st.optString("status", "delivered"),
+                            st.optString("error", "")
+                        );
+                    }
+                }
+                prefs.edit().putLong(K_SYNC_TS, maxTs).apply();
+                final int count = newCount;
+                ui.post(() -> {
+                    if (inChat) {
+                        refreshChatHeader();
+                        renderMessages(false);
+                    } else {
+                        renderChats();
+                    }
+                    if (notify) toast("Sincronizado: " + count + " mensajes");
+                });
+            } catch (Exception e) {
+                if (notify) ui.post(() -> toast("Error sync: " + e.getMessage()));
+            }
+        });
+    }
+
+    // ==================== DIÁLOGOS ====================
+
+    private void openNewChatDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(12), dp(18), dp(6));
+
+        EditText phone = makeDialogInput("Número con indicativo (ej: 573001234567)", InputType.TYPE_CLASS_PHONE);
+        EditText name = makeDialogInput("Nombre del contacto (opcional)", InputType.TYPE_CLASS_TEXT);
+        box.addView(phone);
+        box.addView(name);
+
+        new AlertDialog.Builder(this)
+            .setTitle("Nuevo chat de WhatsApp")
+            .setView(box)
+            .setPositiveButton("Abrir", (d, w) -> {
+                String clean = MetaCloudClient.sanitizePhone(phone.getText().toString());
+                if (clean.length() < 8) {
+                    toast("Escribe un número válido con indicativo");
+                    return;
+                }
+                db.ensureChat(clean, name.getText().toString().trim());
+                openChat(clean);
+            })
+            .setNegativeButton("Cancelar", null)
+            .show();
+    }
+
+    private void openChatOptionsDialog(final Models.ChatItem ch) {
+        String[] opts = {
+            ch.pinned ? "Desfijar chat" : "Fijar chat",
+            ch.unread > 0 ? "Marcar como leído" : "Marcar como no leído",
+            "Etiqueta CRM (" + (ch.label.isEmpty() ? "Ninguna" : ch.label) + ")",
+            ch.muted ? "Activar notificaciones" : "Silenciar",
+            ch.archived ? "Desarchivar" : "Archivar",
+            "Prompt IA de este chat",
+            "Eliminar chat local"
+        };
+        new AlertDialog.Builder(this)
+            .setTitle(ch.displayName())
+            .setItems(opts, (d, which) -> {
+                switch (which) {
+                    case 0: db.setChatFlag(ch.waId, "pinned", ch.pinned ? 0 : 1); break;
+                    case 1: db.setChatFlag(ch.waId, "unread", ch.unread > 0 ? 0 : 1); break;
+                    case 2: openLabelPicker(ch); return;
+                    case 3: db.setChatFlag(ch.waId, "muted", ch.muted ? 0 : 1); break;
+                    case 4: db.setChatFlag(ch.waId, "archived", ch.archived ? 0 : 1); break;
+                    case 5: openChatPromptDialog(ch.waId); return;
+                    case 6: db.deleteChat(ch.waId); break;
+                }
+                renderChats();
+            })
+            .show();
+    }
+
+    private void openLabelPicker(final Models.ChatItem ch) {
+        final String[] labels = {"Nuevo", "Cotizado", "Agendado", "Cerrado", "Quitar etiqueta"};
+        new AlertDialog.Builder(this)
+            .setTitle("Etiqueta CRM")
+            .setItems(labels, (d, w) -> {
+                db.setChatText(ch.waId, "label", w == 4 ? "" : labels[w]);
+                renderChats();
+            })
+            .show();
+    }
+
+    private void openMessageActionsDialog(final Models.MessageItem m) {
+        final String[] opts = {"Responder (cita)", "Reaccionar", "Copiar texto", "Eliminar local"};
+        new AlertDialog.Builder(this)
+            .setItems(opts, (d, w) -> {
+                if (w == 0) {
+                    pendingReply = m;
+                    replyBarText.setText(m.text);
+                    replyBar.setVisibility(View.VISIBLE);
+                } else if (w == 1) {
+                    openReactionPicker(m);
+                } else if (w == 2) {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("msg", m.text));
+                    toast("Copiado");
+                } else if (w == 3) {
+                    db.deleteMessage(m.waMsgId);
+                    renderMessages(false);
+                }
+            })
+            .show();
+    }
+
+    private void openReactionPicker(final Models.MessageItem m) {
+        final String[] emojis = {"👍", "❤️", "😂", "😮", "🙏", "✅", "Quitar"};
+        new AlertDialog.Builder(this)
+            .setTitle("Reaccionar")
+            .setItems(emojis, (d, w) -> {
+                final String emoji = (w == 6) ? "" : emojis[w];
+                db.updateReaction(m.waMsgId, emoji);
+                renderMessages(false);
+                io.execute(() -> getClient().sendReaction(m.chatId, m.waMsgId, emoji));
+            })
+            .show();
+    }
+
+    private void openTemplatePicker() {
+        if (activeChatId == null) return;
+        if (!getClient().isConfigured() || prefs.getString(K_WABA_ID, "").trim().isEmpty()) {
+            toast("Configura WABA ID y Access Token en Ajustes ⚙ para listar plantillas");
+            return;
+        }
+        toast("Consultando plantillas aprobadas...");
+        io.execute(() -> {
+            try {
+                final List<Models.TemplateItem> list = getClient().fetchApprovedTemplates();
+                ui.post(() -> {
+                    if (list.isEmpty()) {
+                        toast("No se encontraron plantillas aprobadas");
+                        return;
+                    }
+                    String[] names = new String[list.size()];
+                    for (int i = 0; i < list.size(); i++) {
+                        Models.TemplateItem t = list.get(i);
+                        names[i] = t.name + " (" + t.language + ")";
+                    }
+                    new AlertDialog.Builder(this)
+                        .setTitle("Plantillas aprobadas de Meta")
+                        .setItems(names, (d, w) -> sendTemplate(list.get(w)))
+                        .show();
+                });
+            } catch (Exception e) {
+                ui.post(() -> toast("Error plantillas: " + e.getMessage()));
+            }
+        });
+    }
+
+    private void sendTemplate(final Models.TemplateItem tpl) {
+        if (activeChatId == null) return;
+        final String chatId = activeChatId;
+        io.execute(() -> {
+            Models.ApiResult res = getClient().sendTemplate(chatId, tpl.name, tpl.language);
+            Models.MessageItem m = new Models.MessageItem();
+            m.waMsgId = res.ok && !res.messageId.isEmpty() ? res.messageId : "local_" + System.currentTimeMillis();
+            m.chatId = chatId;
+            m.role = "me";
+            m.type = "template";
+            m.text = "[Plantilla: " + tpl.name + "]" + (tpl.bodyPreview.isEmpty() ? "" : "\n" + tpl.bodyPreview);
+            m.status = res.ok ? "sent" : "failed";
+            m.error = res.error;
+            m.ts = System.currentTimeMillis() / 1000L;
+            db.saveMessage(m, "", false);
+            ui.post(() -> {
+                renderMessages(true);
+                if (!res.ok) toast("Error plantilla: " + res.error);
+            });
+        });
+    }
+
+    private void openChatPromptDialog(final String chatId) {
+        Models.ChatItem ch = db.getChat(chatId);
+        if (ch == null) return;
+        EditText et = makeDialogInput("Instrucciones IA para este chat...", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        et.setMinLines(4);
+        et.setText(ch.prompt.isEmpty() ? prefs.getString(K_PROMPT, "") : ch.prompt);
+        new AlertDialog.Builder(this)
+            .setTitle("Prompt IA: " + ch.displayName())
+            .setView(wrapDialog(et))
+            .setPositiveButton("Guardar", (d, w) -> {
+                db.setChatText(chatId, "prompt", et.getText().toString().trim());
+                toast("Prompt guardado");
+            })
+            .setNegativeButton("Cancelar", null)
+            .show();
+    }
+
+    private void openSettingsDialog() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(12), dp(18), dp(6));
+
+        EditText phoneId = makeDialogInput("Meta Phone Number ID", InputType.TYPE_CLASS_TEXT);
+        phoneId.setText(prefs.getString(K_PHONE_ID, ""));
+        EditText wabaId = makeDialogInput("Meta WABA ID (para plantillas)", InputType.TYPE_CLASS_TEXT);
+        wabaId.setText(prefs.getString(K_WABA_ID, ""));
+        EditText token = makeDialogInput("Meta Access Token", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        token.setText(prefs.getString(K_TOKEN, ""));
+        EditText syncUrl = makeDialogInput("URL Webhook Sync HTTPS (opcional, nube)", InputType.TYPE_TEXT_VARIATION_URI);
+        syncUrl.setText(prefs.getString(K_SYNC_URL, ""));
+        EditText syncKey = makeDialogInput("API Key del Webhook Sync (opcional)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        syncKey.setText(prefs.getString(K_SYNC_KEY, ""));
+        EditText prompt = makeDialogInput("Prompt IA global por defecto", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        prompt.setMinLines(3);
+        prompt.setText(prefs.getString(K_PROMPT, "Eres un asistente comercial amable y directo en español."));
+
+        box.addView(phoneId);
+        box.addView(wabaId);
+        box.addView(token);
+        box.addView(syncUrl);
+        box.addView(syncKey);
+        box.addView(prompt);
+        sv.addView(box);
+
+        new AlertDialog.Builder(this)
+            .setTitle("Ajustes Meta Cloud API")
+            .setView(sv)
+            .setPositiveButton("Guardar", (d, w) -> {
+                prefs.edit()
+                    .putString(K_PHONE_ID, phoneId.getText().toString().trim())
+                    .putString(K_WABA_ID, wabaId.getText().toString().trim())
+                    .putString(K_TOKEN, token.getText().toString().trim())
+                    .putString(K_SYNC_URL, syncUrl.getText().toString().trim())
+                    .putString(K_SYNC_KEY, syncKey.getText().toString().trim())
+                    .putString(K_PROMPT, prompt.getText().toString().trim())
+                    .apply();
+                updateStatusBanner();
+                toast("Configuración guardada localmente");
+            })
+            .setNegativeButton("Cancelar", null)
+            .show();
+    }
+
+    // ==================== UTILIDADES UI ====================
+
+    private TextView makeHeaderIcon(String icon, View.OnClickListener l) {
+        TextView tv = new TextView(this);
+        tv.setText(icon);
+        tv.setTextColor(C_TEXT);
+        tv.setTextSize(20);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(10), dp(6), dp(10), dp(6));
+        tv.setOnClickListener(l);
+        return tv;
+    }
+
+    private TextView makeMiniTag(String text, int bgColor) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(C_TEXT);
+        tv.setTextSize(10);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setBackground(roundRect(bgColor, dp(6)));
+        tv.setPadding(dp(5), dp(1), dp(5), dp(1));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(5);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private TextView makeAvatar(String name, String seed, int sizeDp) {
+        TextView tv = new TextView(this);
+        tv.setGravity(Gravity.CENTER);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(sizeDp >= 44 ? 18 : 15);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
+        styleAvatar(tv, name, seed);
+        return tv;
+    }
+
+    private void styleAvatar(TextView tv, String name, String seed) {
+        String initial = "?";
+        if (name != null && !name.trim().isEmpty()) {
+            initial = name.trim().substring(0, 1).toUpperCase(Locale.getDefault());
+        }
+        int idx = Math.abs((seed != null ? seed : "0").hashCode()) % AVATAR_COLORS.length;
+        tv.setText(initial);
+        tv.setBackground(circle(AVATAR_COLORS[idx]));
+    }
+
+    private EditText makeDialogInput(String hint, int inputType) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setInputType(inputType);
+        et.setTextSize(14);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        et.setLayoutParams(lp);
+        return et;
+    }
+
+    private View wrapDialog(View v) {
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(18), dp(12), dp(18), dp(4));
+        box.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return box;
+    }
+
+    private String tickSymbol(String status) {
+        if ("pending".equals(status)) return "◷";
+        if ("failed".equals(status)) return "!";
+        if ("delivered".equals(status) || "read".equals(status)) return "✓✓";
+        return "✓";
+    }
+
+    private String formatClock(long tsSec) {
+        if (tsSec <= 0) return "";
+        return new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(tsSec * 1000L));
+    }
+
+    private String formatShortTime(long tsSec) {
+        if (tsSec <= 0) return "";
+        String day = formatDateChip(tsSec);
+        if ("Hoy".equals(day)) return formatClock(tsSec);
+        return day;
+    }
+
+    private String formatDateChip(long tsSec) {
+        Calendar cal = Calendar.getInstance();
+        int todayY = cal.get(Calendar.YEAR);
+        int todayD = cal.get(Calendar.DAY_OF_YEAR);
+        cal.setTimeInMillis(tsSec * 1000L);
+        int y = cal.get(Calendar.YEAR);
+        int d = cal.get(Calendar.DAY_OF_YEAR);
+        if (y == todayY && d == todayD) return "Hoy";
+        if (y == todayY && d == todayD - 1) return "Ayer";
+        return new SimpleDateFormat("dd MMM", Locale.getDefault()).format(new Date(tsSec * 1000L));
+    }
+
+    private GradientDrawable roundRect(int color, int radiusPx) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(color);
+        gd.setCornerRadius(radiusPx);
+        return gd;
+    }
+
+    private GradientDrawable circle(int color) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setShape(GradientDrawable.OVAL);
+        gd.setColor(color);
+        return gd;
+    }
+
+    private FrameLayout.LayoutParams matchParent() {
+        return new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private void toast(String msg) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+}
