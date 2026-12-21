@@ -1,4 +1,5 @@
 package com.jheriiko.wabizpro;
+import android.widget.ImageView;
 import java.util.Set;
 import java.util.HashSet;
 
@@ -1149,6 +1150,7 @@ public class MainActivity extends Activity {
             Bitmap bm = BitmapFactory.decodeStream(is);
             if (bm == null) return;
             if (requestCode == REQ_PICK_AVATAR && activeChatId != null) {
+                saveFullResCopy(bm, getAvatarFullFile(activeChatId));
                 Bitmap circ = makeCircularBitmap(bm, 256);
                 try (FileOutputStream fos = new FileOutputStream(getAvatarFile(activeChatId))) {
                     circ.compress(Bitmap.CompressFormat.PNG, 92, fos);
@@ -1157,6 +1159,7 @@ public class MainActivity extends Activity {
                 renderChats();
                 toast("Foto de perfil actualizada");
             } else if (requestCode == REQ_PICK_MY_AVATAR) {
+                saveFullResCopy(bm, getMyAvatarFullFile());
                 Bitmap circ = makeCircularBitmap(bm, 320);
                 try (FileOutputStream fos = new FileOutputStream(getMyAvatarFile())) {
                     circ.compress(Bitmap.CompressFormat.PNG, 92, fos);
@@ -1180,6 +1183,72 @@ public class MainActivity extends Activity {
         }
     }
 
+    private File getMyAvatarFullFile() {
+        return new File(getFilesDir(), "my_profile_full.jpg");
+    }
+
+    private File getAvatarFullFile(String waId) {
+        File dir = new File(getFilesDir(), "avatars");
+        if (!dir.exists()) dir.mkdirs();
+        String safe = (waId != null ? waId : "0").replaceAll("[^a-zA-Z0-9_]", "_");
+        return new File(dir, safe + "_full.jpg");
+    }
+
+    private void saveFullResCopy(Bitmap src, File outFile) {
+        try {
+            int maxDim = 1280;
+            Bitmap b = src;
+            int w = b.getWidth(), h = b.getHeight();
+            if (w > maxDim || h > maxDim) {
+                float scale = Math.min(maxDim / (float) w, maxDim / (float) h);
+                b = Bitmap.createScaledBitmap(b, Math.round(w * scale), Math.round(h * scale), true);
+            }
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                b.compress(Bitmap.CompressFormat.JPEG, 90, fos);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void openFullscreenPhoto(File imgFile, String title) {
+        Bitmap bm = BitmapFactory.decodeFile(imgFile.getAbsolutePath());
+        if (bm == null) {
+            toast("No se pudo abrir la imagen");
+            return;
+        }
+        final android.app.Dialog dlg = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.BLACK);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackgroundColor(Color.parseColor("#CC000000"));
+        top.setPadding(dp(8), dp(12), dp(12), dp(12));
+
+        TextView back = makeHeaderIcon("←", v -> dlg.dismiss());
+        top.addView(back);
+
+        TextView ttl = new TextView(this);
+        ttl.setText(title != null ? title : "");
+        ttl.setTextColor(Color.WHITE);
+        ttl.setTextSize(17);
+        ttl.setTypeface(null, Typeface.BOLD);
+        ttl.setSingleLine(true);
+        ttl.setEllipsize(TextUtils.TruncateAt.END);
+        top.addView(ttl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(top);
+
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(bm);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setOnClickListener(v -> dlg.dismiss());
+        root.addView(iv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        dlg.setContentView(root);
+        dlg.show();
+    }
+
     private File getMyAvatarFile() {
         return new File(getFilesDir(), "my_profile_avatar.png");
     }
@@ -1201,7 +1270,15 @@ public class MainActivity extends Activity {
                 preview.setBackground(new BitmapDrawable(getResources(), bm));
             }
         }
-        preview.setOnClickListener(v -> pickImage(REQ_PICK_MY_AVATAR));
+        preview.setOnClickListener(v -> {
+            File full = getMyAvatarFullFile();
+            File fallback = getMyAvatarFile();
+            if (full.exists() || fallback.exists()) {
+                openFullscreenPhoto(full.exists() ? full : fallback, prefs.getString("my_profile_name", "Mi Perfil"));
+            } else {
+                pickImage(REQ_PICK_MY_AVATAR);
+            }
+        });
         box.addView(preview);
 
         LinearLayout btnRow = new LinearLayout(this);
@@ -1231,6 +1308,8 @@ public class MainActivity extends Activity {
         btnClear.setPadding(dp(12), dp(9), dp(12), dp(9));
         btnClear.setOnClickListener(v -> {
             if (mf.exists()) mf.delete();
+            File mfull = getMyAvatarFullFile();
+            if (mfull.exists()) mfull.delete();
             toast("Foto eliminada");
             openMyProfileDialog();
         });
@@ -1273,7 +1352,15 @@ public class MainActivity extends Activity {
 
         TextView preview = makeAvatar(ch.displayName(), waId, 110);
         preview.setTextSize(40);
-        preview.setOnClickListener(v -> pickImage(REQ_PICK_AVATAR));
+        preview.setOnClickListener(v -> {
+            File full = getAvatarFullFile(waId);
+            File fallback = getAvatarFile(waId);
+            if (full.exists() || fallback.exists()) {
+                openFullscreenPhoto(full.exists() ? full : fallback, ch.displayName());
+            } else {
+                pickImage(REQ_PICK_AVATAR);
+            }
+        });
         box.addView(preview);
 
         TextView phoneTv = new TextView(this);
@@ -1310,6 +1397,8 @@ public class MainActivity extends Activity {
         btnClear.setOnClickListener(v -> {
             File af = getAvatarFile(waId);
             if (af.exists()) af.delete();
+            File afull = getAvatarFullFile(waId);
+            if (afull.exists()) afull.delete();
             refreshChatHeader();
             renderChats();
             toast("Foto del contacto restaurada");
