@@ -1277,6 +1277,96 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
+    private void uploadOfficialProfilePhotoToMeta() {
+        final String phoneId = prefs.getString(K_PHONE_ID, "").trim();
+        final String token = prefs.getString(K_TOKEN, "").trim();
+        if (phoneId.isEmpty() || token.isEmpty()) {
+            toast("Configura Phone Number ID y Access Token en Ajustes");
+            return;
+        }
+        File srcFile = getMyAvatarFullFile().exists() ? getMyAvatarFullFile() : getMyAvatarFile();
+        if (!srcFile.exists()) {
+            toast("Primero elige una foto en Cambiar foto");
+            return;
+        }
+        Bitmap raw = BitmapFactory.decodeFile(srcFile.getAbsolutePath());
+        if (raw == null) {
+            toast("No se pudo leer la imagen para Meta");
+            return;
+        }
+        int w = raw.getWidth(), h = raw.getHeight();
+        int dim = Math.min(w, h);
+        Bitmap sq = Bitmap.createBitmap(raw, (w - dim) / 2, (h - dim) / 2, dim, dim);
+        Bitmap scaled = Bitmap.createScaledBitmap(sq, 640, 640, true);
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        scaled.compress(Bitmap.CompressFormat.JPEG, 88, bos);
+        final byte[] jpegBytes = bos.toByteArray();
+
+        toast("Subiendo foto oficial a Meta...");
+        io.execute(() -> {
+            try {
+                String appId = "1517405263784526";
+                // Paso 1: crear sesion de subida
+                java.net.URL u1 = new java.net.URL("https://graph.facebook.com/v21.0/" + appId
+                    + "/uploads?file_length=" + jpegBytes.length + "&file_type=image/jpeg");
+                java.net.HttpURLConnection c1 = (java.net.HttpURLConnection) u1.openConnection();
+                c1.setRequestMethod("POST");
+                c1.setRequestProperty("Authorization", "Bearer " + token);
+                String r1 = readHttpResp(c1);
+                JSONObject j1 = new JSONObject(r1);
+                String sessionId = j1.optString("id", "");
+                if (sessionId.isEmpty()) throw new Exception("Paso 1: " + r1);
+
+                // Paso 2: subir bytes JPEG
+                java.net.URL u2 = new java.net.URL("https://graph.facebook.com/v21.0/" + sessionId);
+                java.net.HttpURLConnection c2 = (java.net.HttpURLConnection) u2.openConnection();
+                c2.setRequestMethod("POST");
+                c2.setDoOutput(true);
+                c2.setRequestProperty("Authorization", "OAuth " + token);
+                c2.setRequestProperty("file_offset", "0");
+                try (java.io.OutputStream os = c2.getOutputStream()) {
+                    os.write(jpegBytes);
+                }
+                String r2 = readHttpResp(c2);
+                JSONObject j2 = new JSONObject(r2);
+                String handle = j2.optString("h", "");
+                if (handle.isEmpty()) throw new Exception("Paso 2: " + r2);
+
+                // Paso 3: asignar handle como foto oficial del numero de WhatsApp Business
+                java.net.URL u3 = new java.net.URL("https://graph.facebook.com/v21.0/" + phoneId + "/whatsapp_business_profile");
+                java.net.HttpURLConnection c3 = (java.net.HttpURLConnection) u3.openConnection();
+                c3.setRequestMethod("POST");
+                c3.setDoOutput(true);
+                c3.setRequestProperty("Authorization", "Bearer " + token);
+                c3.setRequestProperty("Content-Type", "application/json");
+                JSONObject body = new JSONObject();
+                body.put("messaging_product", "whatsapp");
+                body.put("profile_picture_handle", handle);
+                try (java.io.OutputStream os = c3.getOutputStream()) {
+                    os.write(body.toString().getBytes("UTF-8"));
+                }
+                String r3 = readHttpResp(c3);
+                JSONObject j3 = new JSONObject(r3);
+                boolean ok = j3.optBoolean("success", false);
+                ui.post(() -> toast(ok ? "Foto oficial publicada en WhatsApp!" : ("Error Meta: " + r3)));
+            } catch (Exception e) {
+                ui.post(() -> toast("Falló subida a Meta: " + e.getMessage()));
+            }
+        });
+    }
+
+    private static String readHttpResp(java.net.HttpURLConnection conn) throws Exception {
+        int code = conn.getResponseCode();
+        InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        if (is == null) return "";
+        java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(is, "UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = br.readLine()) != null) sb.append(line);
+        br.close();
+        return sb.toString();
+    }
+
     private File getMyAvatarFile() {
         return new File(getFilesDir(), "my_profile_avatar.png");
     }
@@ -1343,6 +1433,18 @@ public class MainActivity extends Activity {
         });
         btnRow.addView(btnClear, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         box.addView(btnRow, brlp);
+
+        TextView btnPubMeta = new TextView(this);
+        btnPubMeta.setText("Publicar foto oficial en Meta (WhatsApp real)");
+        btnPubMeta.setTextColor(Color.WHITE);
+        btnPubMeta.setTextSize(12);
+        btnPubMeta.setGravity(Gravity.CENTER);
+        btnPubMeta.setBackground(roundRect(Color.parseColor("#005C4B"), dp(10)));
+        btnPubMeta.setPadding(dp(12), dp(9), dp(12), dp(9));
+        btnPubMeta.setOnClickListener(v -> uploadOfficialProfilePhotoToMeta());
+        LinearLayout.LayoutParams pmlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pmlp.bottomMargin = dp(8);
+        box.addView(btnPubMeta, pmlp);
 
         EditText myName = makeDialogInput("Tu nombre (ej: Janet)", InputType.TYPE_CLASS_TEXT);
         myName.setText(prefs.getString("my_profile_name", "Janet"));
