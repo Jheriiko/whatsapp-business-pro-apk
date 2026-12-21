@@ -61,7 +61,22 @@ public class DbHelper extends SQLiteOpenHelper {
         // Futuras migraciones
     }
 
+    @Override
+    public void onOpen(SQLiteDatabase db) {
+        super.onOpen(db);
+        if (!db.isReadOnly()) {
+            db.execSQL("UPDATE chats SET name = '' WHERE LOWER(TRIM(name)) = 'vectra bot'");
+            db.execSQL("UPDATE messages SET role = 'ai' WHERE LOWER(TRIM(role)) IN ('out','assistant','bot')");
+            db.execSQL("UPDATE chats SET last_role = 'ai' WHERE LOWER(TRIM(last_role)) IN ('out','assistant','bot')");
+        }
+    }
+
+    private static boolean isBotName(String name) {
+        return name != null && name.trim().equalsIgnoreCase("Vectra Bot");
+    }
+
     public synchronized void ensureChat(String waId, String name) {
+        if (isBotName(name)) name = "";
         SQLiteDatabase db = getWritableDatabase();
         long now = System.currentTimeMillis() / 1000L;
         Cursor c = db.rawQuery("SELECT name FROM chats WHERE wa_id = ?", new String[]{waId});
@@ -89,7 +104,7 @@ public class DbHelper extends SQLiteOpenHelper {
             m.waMsgId = "local_" + System.currentTimeMillis() + "_" + (int) (Math.random() * 999);
         }
 
-        ensureChat(m.chatId, contactName);
+        ensureChat(m.chatId, ("in".equals(m.role) && !isBotName(contactName)) ? contactName : "");
         SQLiteDatabase db = getWritableDatabase();
 
         ContentValues cv = new ContentValues();

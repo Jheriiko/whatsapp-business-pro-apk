@@ -111,7 +111,7 @@ public class MainActivity extends Activity {
             if (!syncUrl.isEmpty()) {
                 runCloudSync(false);
             }
-            ui.postDelayed(this, 10000L);
+            ui.postDelayed(this, 3000L);
         }
     };
 
@@ -481,7 +481,8 @@ public class MainActivity extends Activity {
         msgContainer = new LinearLayout(this);
         msgContainer.setOrientation(LinearLayout.VERTICAL);
         msgContainer.setPadding(dp(10), dp(8), dp(10), dp(10));
-        msgScroll.addView(msgContainer);
+        msgScroll.setFillViewport(true);
+        msgScroll.addView(msgContainer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         col.addView(msgScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // Barra de cita (reply preview)
@@ -620,8 +621,10 @@ public class MainActivity extends Activity {
     }
 
     private void addMessageBubble(final Models.MessageItem m) {
-        boolean outgoing = "me".equals(m.role) || "ai".equals(m.role);
-        int bgColor = "ai".equals(m.role) ? C_AI_BUB : (outgoing ? C_ME_BUB : C_IN_BUB);
+        String roleLow = m.role != null ? m.role.trim().toLowerCase() : "in";
+        boolean isAi = "ai".equals(roleLow) || "assistant".equals(roleLow) || "bot".equals(roleLow) || "out".equals(roleLow);
+        boolean outgoing = "me".equals(roleLow) || isAi;
+        int bgColor = isAi ? C_AI_BUB : (outgoing ? C_ME_BUB : C_IN_BUB);
 
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(LinearLayout.VERTICAL);
@@ -640,9 +643,10 @@ public class MainActivity extends Activity {
         });
 
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.gravity = outgoing ? Gravity.END : Gravity.START;
         blp.setMargins(outgoing ? dp(56) : dp(2), 0, outgoing ? dp(2) : dp(56), 0);
 
-        if ("ai".equals(m.role)) {
+        if (isAi) {
             TextView aiTag = new TextView(this);
             aiTag.setText("IA");
             aiTag.setTextColor(Color.parseColor("#8CF0D5"));
@@ -669,7 +673,10 @@ public class MainActivity extends Activity {
         body.setText(m.text);
         body.setTextColor(C_TEXT);
         body.setTextSize(15);
-        bubble.addView(body);
+        int maxBubbleW = (int) (getResources().getDisplayMetrics().widthPixels * 0.76f);
+        body.setMaxWidth(maxBubbleW);
+        bubble.setMinimumWidth(dp(72));
+        bubble.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Meta: hora + ticks
         LinearLayout meta = new LinearLayout(this);
@@ -813,7 +820,10 @@ public class MainActivity extends Activity {
                         Models.MessageItem m = new Models.MessageItem();
                         m.waMsgId = o.optString("id", "");
                         m.chatId = MetaCloudClient.sanitizePhone(o.optString("chat", o.optString("from", "")));
-                        m.role = o.optString("role", "in");
+                        String rawRole = o.optString("role", "in").trim().toLowerCase();
+                        if ("out".equals(rawRole) || "assistant".equals(rawRole) || "bot".equals(rawRole)) m.role = "ai";
+                        else if ("user".equals(rawRole)) m.role = "in";
+                        else m.role = rawRole;
                         m.type = o.optString("type", "text");
                         m.text = o.optString("text", "");
                         m.replyTo = o.optString("reply_to", "");
@@ -821,7 +831,8 @@ public class MainActivity extends Activity {
                         m.ts = o.optLong("ts", System.currentTimeMillis() / 1000L);
                         String cname = o.optString("name", "");
                         if (m.ts > maxTs) maxTs = m.ts;
-                        db.saveMessage(m, cname, !m.chatId.equals(activeChatId));
+                        String safeName = ("in".equals(m.role) && !cname.trim().equalsIgnoreCase("Vectra Bot")) ? cname : "";
+                        db.saveMessage(m, safeName, !m.chatId.equals(activeChatId));
                         newCount++;
                     }
                 }
@@ -838,12 +849,15 @@ public class MainActivity extends Activity {
                 }
                 prefs.edit().putLong(K_SYNC_TS, maxTs).apply();
                 final int count = newCount;
+                final boolean hasChanges = newCount > 0 || (statuses != null && statuses.length() > 0);
                 ui.post(() -> {
-                    if (inChat) {
-                        refreshChatHeader();
-                        renderMessages(false);
-                    } else {
-                        renderChats();
+                    if (notify || hasChanges) {
+                        if (inChat) {
+                            refreshChatHeader();
+                            renderMessages(newCount > 0);
+                        } else {
+                            renderChats();
+                        }
                     }
                     if (notify) toast("Sincronizado: " + count + " mensajes");
                 });
