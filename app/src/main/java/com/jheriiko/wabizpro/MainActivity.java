@@ -187,6 +187,8 @@ public class MainActivity extends Activity {
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView btnSync = makeHeaderIcon("↻", v -> runCloudSync(true));
+        TextView btnMyProfile = makeHeaderIcon("👤", v -> openMyProfileDialog());
+        header.addView(btnMyProfile);
         TextView btnSettings = makeHeaderIcon("⚙", v -> openSettingsDialog());
         header.addView(btnSync);
         header.addView(btnSettings);
@@ -446,7 +448,7 @@ public class MainActivity extends Activity {
 
         chatAvatar = makeAvatar("?", "0", 38);
         chatAvatar.setOnClickListener(v -> {
-            if (activeChatId != null) pickImage(REQ_PICK_AVATAR);
+            if (activeChatId != null) openContactProfileDialog(activeChatId);
         });
         chatAvatar.setOnLongClickListener(v -> {
             if (activeChatId != null) {
@@ -478,7 +480,7 @@ public class MainActivity extends Activity {
         chatSubtitle.setTextSize(11);
         info.addView(chatSubtitle);
         info.setOnClickListener(v -> {
-            if (activeChatId != null) openChatPromptDialog(activeChatId);
+            if (activeChatId != null) openContactProfileDialog(activeChatId);
         });
         header.addView(info, ilp);
 
@@ -1068,6 +1070,7 @@ public class MainActivity extends Activity {
 
     private static final int REQ_PICK_AVATAR = 7101;
     private static final int REQ_PICK_WALLPAPER = 7102;
+    private static final int REQ_PICK_MY_AVATAR = 7103;
 
     private TextView makeFieldLabel(String text) {
         TextView tv = new TextView(this);
@@ -1151,6 +1154,13 @@ public class MainActivity extends Activity {
                 refreshChatHeader();
                 renderChats();
                 toast("Foto de perfil actualizada");
+            } else if (requestCode == REQ_PICK_MY_AVATAR) {
+                Bitmap circ = makeCircularBitmap(bm, 320);
+                try (FileOutputStream fos = new FileOutputStream(getMyAvatarFile())) {
+                    circ.compress(Bitmap.CompressFormat.PNG, 92, fos);
+                }
+                toast("Tu foto de perfil se actualizó");
+                openMyProfileDialog();
             } else if (requestCode == REQ_PICK_WALLPAPER) {
                 int maxW = 1080;
                 if (bm.getWidth() > maxW) {
@@ -1166,6 +1176,171 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             toast("Error al guardar imagen: " + e.getMessage());
         }
+    }
+
+    private File getMyAvatarFile() {
+        return new File(getFilesDir(), "my_profile_avatar.png");
+    }
+
+    private void openMyProfileDialog() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(20), dp(16), dp(20), dp(10));
+
+        TextView preview = makeAvatar(prefs.getString("my_profile_name", "J"), "me", 110);
+        preview.setTextSize(40);
+        File mf = getMyAvatarFile();
+        if (mf.exists()) {
+            Bitmap bm = BitmapFactory.decodeFile(mf.getAbsolutePath());
+            if (bm != null) {
+                preview.setText("");
+                preview.setBackground(new BitmapDrawable(getResources(), bm));
+            }
+        }
+        preview.setOnClickListener(v -> pickImage(REQ_PICK_MY_AVATAR));
+        box.addView(preview);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brlp.topMargin = dp(12);
+        brlp.bottomMargin = dp(10);
+
+        TextView btnChange = new TextView(this);
+        btnChange.setText("Cambiar foto");
+        btnChange.setTextColor(Color.WHITE);
+        btnChange.setTextSize(13);
+        btnChange.setGravity(Gravity.CENTER);
+        btnChange.setBackground(roundRect(Color.parseColor("#00A884"), dp(10)));
+        btnChange.setPadding(dp(12), dp(9), dp(12), dp(9));
+        btnChange.setOnClickListener(v -> pickImage(REQ_PICK_MY_AVATAR));
+        LinearLayout.LayoutParams c1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        c1.rightMargin = dp(6);
+        btnRow.addView(btnChange, c1);
+
+        TextView btnClear = new TextView(this);
+        btnClear.setText("Quitar foto");
+        btnClear.setTextColor(C_TEXT);
+        btnClear.setTextSize(13);
+        btnClear.setGravity(Gravity.CENTER);
+        btnClear.setBackground(roundRect(C_PANEL, dp(10)));
+        btnClear.setPadding(dp(12), dp(9), dp(12), dp(9));
+        btnClear.setOnClickListener(v -> {
+            if (mf.exists()) mf.delete();
+            toast("Foto eliminada");
+            openMyProfileDialog();
+        });
+        btnRow.addView(btnClear, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(btnRow, brlp);
+
+        EditText myName = makeDialogInput("Tu nombre (ej: Janet)", InputType.TYPE_CLASS_TEXT);
+        myName.setText(prefs.getString("my_profile_name", "Janet"));
+        EditText myAbout = makeDialogInput("Estado / Info (ej: Disponible)", InputType.TYPE_CLASS_TEXT);
+        myAbout.setText(prefs.getString("my_profile_about", "Disponible"));
+
+        box.addView(makeFieldLabel("Nombre visible"));
+        box.addView(myName);
+        box.addView(makeFieldLabel("Info / Estado"));
+        box.addView(myAbout);
+        sv.addView(box);
+
+        new AlertDialog.Builder(this)
+            .setTitle("Mi Perfil")
+            .setView(sv)
+            .setPositiveButton("Guardar", (d, w) -> {
+                prefs.edit()
+                    .putString("my_profile_name", myName.getText().toString().trim())
+                    .putString("my_profile_about", myAbout.getText().toString().trim())
+                    .apply();
+                toast("Perfil guardado");
+            })
+            .setNegativeButton("Cerrar", null)
+            .show();
+    }
+
+    private void openContactProfileDialog(final String waId) {
+        Models.ChatItem ch = db.getChat(waId);
+        if (ch == null) return;
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(20), dp(16), dp(20), dp(10));
+
+        TextView preview = makeAvatar(ch.displayName(), waId, 110);
+        preview.setTextSize(40);
+        preview.setOnClickListener(v -> pickImage(REQ_PICK_AVATAR));
+        box.addView(preview);
+
+        TextView phoneTv = new TextView(this);
+        phoneTv.setText("+" + waId);
+        phoneTv.setTextColor(C_SUB);
+        phoneTv.setTextSize(14);
+        phoneTv.setPadding(0, dp(8), 0, dp(8));
+        box.addView(phoneTv);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brlp.bottomMargin = dp(10);
+
+        TextView btnChange = new TextView(this);
+        btnChange.setText("Cambiar foto");
+        btnChange.setTextColor(Color.WHITE);
+        btnChange.setTextSize(13);
+        btnChange.setGravity(Gravity.CENTER);
+        btnChange.setBackground(roundRect(Color.parseColor("#00A884"), dp(10)));
+        btnChange.setPadding(dp(12), dp(9), dp(12), dp(9));
+        btnChange.setOnClickListener(v -> pickImage(REQ_PICK_AVATAR));
+        LinearLayout.LayoutParams c1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        c1.rightMargin = dp(6);
+        btnRow.addView(btnChange, c1);
+
+        TextView btnClear = new TextView(this);
+        btnClear.setText("Quitar foto");
+        btnClear.setTextColor(C_TEXT);
+        btnClear.setTextSize(13);
+        btnClear.setGravity(Gravity.CENTER);
+        btnClear.setBackground(roundRect(C_PANEL, dp(10)));
+        btnClear.setPadding(dp(12), dp(9), dp(12), dp(9));
+        btnClear.setOnClickListener(v -> {
+            File af = getAvatarFile(waId);
+            if (af.exists()) af.delete();
+            refreshChatHeader();
+            renderChats();
+            toast("Foto del contacto restaurada");
+        });
+        btnRow.addView(btnClear, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(btnRow, brlp);
+
+        EditText nameEt = makeDialogInput("Nombre personalizado", InputType.TYPE_CLASS_TEXT);
+        nameEt.setText(ch.name != null ? ch.name : "");
+        box.addView(makeFieldLabel("Nombre del contacto"));
+        box.addView(nameEt);
+
+        TextView btnPrompt = new TextView(this);
+        btnPrompt.setText("Editar Prompt IA de este chat");
+        btnPrompt.setTextColor(Color.parseColor("#8CF0D5"));
+        btnPrompt.setTextSize(13);
+        btnPrompt.setPadding(0, dp(8), 0, dp(4));
+        btnPrompt.setOnClickListener(v -> openChatPromptDialog(waId));
+        box.addView(btnPrompt);
+        sv.addView(box);
+
+        new AlertDialog.Builder(this)
+            .setTitle("Info del contacto")
+            .setView(sv)
+            .setPositiveButton("Guardar", (d, w) -> {
+                String newName = nameEt.getText().toString().trim();
+                db.setChatText(waId, "name", newName);
+                refreshChatHeader();
+                renderChats();
+                toast("Contacto actualizado");
+            })
+            .setNegativeButton("Cerrar", null)
+            .show();
     }
 
     private void openSettingsDialog() {
@@ -1246,7 +1421,18 @@ public class MainActivity extends Activity {
         box.addView(makeFieldLabel("API Key del Webhook Sync"));
         box.addView(syncKey);
         box.addView(toggleVis);
+        TextView btnOpenProfile = new TextView(this);
+        btnOpenProfile.setText("Mi perfil (foto, nombre y estado)");
+        btnOpenProfile.setTextColor(Color.WHITE);
+        btnOpenProfile.setTextSize(13);
+        btnOpenProfile.setGravity(Gravity.CENTER);
+        btnOpenProfile.setBackground(roundRect(Color.parseColor("#005C4B"), dp(10)));
+        btnOpenProfile.setPadding(dp(12), dp(10), dp(12), dp(10));
+        btnOpenProfile.setOnClickListener(v -> openMyProfileDialog());
+        LinearLayout.LayoutParams oplp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        oplp.bottomMargin = dp(8);
         box.addView(makeFieldLabel("Personalización"));
+        box.addView(btnOpenProfile, oplp);
         box.addView(wallRow);
         box.addView(makeFieldLabel("Prompt IA global por defecto"));
         box.addView(prompt);
