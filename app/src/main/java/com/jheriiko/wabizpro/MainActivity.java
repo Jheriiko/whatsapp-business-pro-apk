@@ -1299,38 +1299,45 @@ public class MainActivity extends Activity {
         Bitmap sq = Bitmap.createBitmap(raw, (w - dim) / 2, (h - dim) / 2, dim, dim);
         Bitmap scaled = Bitmap.createScaledBitmap(sq, 640, 640, true);
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-        scaled.compress(Bitmap.CompressFormat.JPEG, 88, bos);
-        final byte[] jpegBytes = bos.toByteArray();
+        scaled.compress(Bitmap.CompressFormat.PNG, 100, bos);
+        final byte[] imgBytes = bos.toByteArray();
 
-        toast("Subiendo foto oficial a Meta...");
+        toast("Subiendo foto oficial (PNG) a Meta...");
         io.execute(() -> {
             try {
                 String appId = "1517405263784526";
-                // Paso 1: crear sesion de subida
+                // Paso 1: crear sesion de subida (PNG 640x640 con file_name)
                 java.net.URL u1 = new java.net.URL("https://graph.facebook.com/v21.0/" + appId
-                    + "/uploads?file_length=" + jpegBytes.length + "&file_type=image/jpeg");
+                    + "/uploads?file_name=profile.png&file_length=" + imgBytes.length + "&file_type=image/png");
                 java.net.HttpURLConnection c1 = (java.net.HttpURLConnection) u1.openConnection();
                 c1.setRequestMethod("POST");
-                c1.setRequestProperty("Authorization", "Bearer " + token);
+                c1.setRequestProperty("Authorization", "OAuth " + token);
                 String r1 = readHttpResp(c1);
                 JSONObject j1 = new JSONObject(r1);
                 String sessionId = j1.optString("id", "");
-                if (sessionId.isEmpty()) throw new Exception("Paso 1: " + r1);
+                if (sessionId.isEmpty()) {
+                    showMetaErrorDialog("Error Paso 1 (uploads)", r1);
+                    return;
+                }
 
-                // Paso 2: subir bytes JPEG
+                // Paso 2: subir bytes PNG
                 java.net.URL u2 = new java.net.URL("https://graph.facebook.com/v21.0/" + sessionId);
                 java.net.HttpURLConnection c2 = (java.net.HttpURLConnection) u2.openConnection();
                 c2.setRequestMethod("POST");
                 c2.setDoOutput(true);
                 c2.setRequestProperty("Authorization", "OAuth " + token);
                 c2.setRequestProperty("file_offset", "0");
+                c2.setRequestProperty("Content-Type", "image/png");
                 try (java.io.OutputStream os = c2.getOutputStream()) {
-                    os.write(jpegBytes);
+                    os.write(imgBytes);
                 }
                 String r2 = readHttpResp(c2);
                 JSONObject j2 = new JSONObject(r2);
                 String handle = j2.optString("h", "");
-                if (handle.isEmpty()) throw new Exception("Paso 2: " + r2);
+                if (handle.isEmpty()) {
+                    showMetaErrorDialog("Error Paso 2 (subida bytes)", r2);
+                    return;
+                }
 
                 // Paso 3: asignar handle como foto oficial del numero de WhatsApp Business
                 java.net.URL u3 = new java.net.URL("https://graph.facebook.com/v21.0/" + phoneId + "/whatsapp_business_profile");
@@ -1348,11 +1355,23 @@ public class MainActivity extends Activity {
                 String r3 = readHttpResp(c3);
                 JSONObject j3 = new JSONObject(r3);
                 boolean ok = j3.optBoolean("success", false);
-                ui.post(() -> toast(ok ? "Foto oficial publicada en WhatsApp!" : ("Error Meta: " + r3)));
+                if (ok) {
+                    ui.post(() -> toast("Foto oficial publicada en WhatsApp!"));
+                } else {
+                    showMetaErrorDialog("Error Paso 3 (perfil WA)", r3 + "\n\nHandle usado: " + handle.substring(0, Math.min(40, handle.length())) + "...");
+                }
             } catch (Exception e) {
-                ui.post(() -> toast("Falló subida a Meta: " + e.getMessage()));
+                showMetaErrorDialog("Excepción subida Meta", String.valueOf(e.getMessage()));
             }
         });
+    }
+
+    private void showMetaErrorDialog(final String title, final String detail) {
+        ui.post(() -> new AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(detail)
+            .setPositiveButton("Cerrar", null)
+            .show());
     }
 
     private static String readHttpResp(java.net.HttpURLConnection conn) throws Exception {
