@@ -1093,6 +1093,7 @@ public class MainActivity extends Activity {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("image/*");
+            i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg","image/png","image/webp","image/gif","image/heic","image/heif"});
             startActivityForResult(i, reqCode);
         } catch (Exception e) {
             toast("No se pudo abrir la galería: " + e.getMessage());
@@ -1150,7 +1151,7 @@ public class MainActivity extends Activity {
             Bitmap bm = BitmapFactory.decodeStream(is);
             if (bm == null) return;
             if (requestCode == REQ_PICK_AVATAR && activeChatId != null) {
-                saveFullResCopy(bm, getAvatarFullFile(activeChatId));
+                saveRawUriBytes(uri, getAvatarFullFile(activeChatId));
                 Bitmap circ = makeCircularBitmap(bm, 256);
                 try (FileOutputStream fos = new FileOutputStream(getAvatarFile(activeChatId))) {
                     circ.compress(Bitmap.CompressFormat.PNG, 92, fos);
@@ -1159,7 +1160,7 @@ public class MainActivity extends Activity {
                 renderChats();
                 toast("Foto de perfil actualizada");
             } else if (requestCode == REQ_PICK_MY_AVATAR) {
-                saveFullResCopy(bm, getMyAvatarFullFile());
+                saveRawUriBytes(uri, getMyAvatarFullFile());
                 Bitmap circ = makeCircularBitmap(bm, 320);
                 try (FileOutputStream fos = new FileOutputStream(getMyAvatarFile())) {
                     circ.compress(Bitmap.CompressFormat.PNG, 92, fos);
@@ -1194,6 +1195,16 @@ public class MainActivity extends Activity {
         return new File(dir, safe + "_full.jpg");
     }
 
+    private void saveRawUriBytes(Uri uri, File outFile) {
+        try (InputStream ris = getContentResolver().openInputStream(uri);
+             FileOutputStream fos = new FileOutputStream(outFile)) {
+            if (ris == null) return;
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = ris.read(buf)) != -1) fos.write(buf, 0, n);
+        } catch (Exception ignored) {}
+    }
+
     private void saveFullResCopy(Bitmap src, File outFile) {
         try {
             int maxDim = 1280;
@@ -1210,10 +1221,20 @@ public class MainActivity extends Activity {
     }
 
     private void openFullscreenPhoto(File imgFile, String title) {
-        Bitmap bm = BitmapFactory.decodeFile(imgFile.getAbsolutePath());
-        if (bm == null) {
-            toast("No se pudo abrir la imagen");
-            return;
+        android.graphics.drawable.Drawable animDrawable = null;
+        Bitmap bm = null;
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            try {
+                android.graphics.ImageDecoder.Source src = android.graphics.ImageDecoder.createSource(imgFile);
+                animDrawable = android.graphics.ImageDecoder.decodeDrawable(src);
+            } catch (Exception ignored) {}
+        }
+        if (animDrawable == null) {
+            bm = BitmapFactory.decodeFile(imgFile.getAbsolutePath());
+            if (bm == null) {
+                toast("No se pudo abrir la imagen");
+                return;
+            }
         }
         final android.app.Dialog dlg = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         LinearLayout root = new LinearLayout(this);
@@ -1240,7 +1261,14 @@ public class MainActivity extends Activity {
         root.addView(top);
 
         ImageView iv = new ImageView(this);
-        iv.setImageBitmap(bm);
+        if (animDrawable != null) {
+            iv.setImageDrawable(animDrawable);
+            if (android.os.Build.VERSION.SDK_INT >= 28 && animDrawable instanceof android.graphics.drawable.AnimatedImageDrawable) {
+                ((android.graphics.drawable.AnimatedImageDrawable) animDrawable).start();
+            }
+        } else {
+            iv.setImageBitmap(bm);
+        }
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         iv.setOnClickListener(v -> dlg.dismiss());
         root.addView(iv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
