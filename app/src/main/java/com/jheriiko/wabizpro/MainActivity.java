@@ -1,5 +1,19 @@
 package com.jheriiko.wabizpro;
 
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
+import android.net.Uri;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -431,6 +445,19 @@ public class MainActivity extends Activity {
         header.addView(back);
 
         chatAvatar = makeAvatar("?", "0", 38);
+        chatAvatar.setOnClickListener(v -> {
+            if (activeChatId != null) pickImage(REQ_PICK_AVATAR);
+        });
+        chatAvatar.setOnLongClickListener(v -> {
+            if (activeChatId != null) {
+                File f = getAvatarFile(activeChatId);
+                if (f.exists()) f.delete();
+                refreshChatHeader();
+                renderChats();
+                toast("Foto de perfil restaurada");
+            }
+            return true;
+        });
         header.addView(chatAvatar);
 
         LinearLayout info = new LinearLayout(this);
@@ -550,6 +577,7 @@ public class MainActivity extends Activity {
 
         listScreen.setVisibility(View.GONE);
         chatScreen.setVisibility(View.VISIBLE);
+        applyChatWallpaper();
         refreshChatHeader();
         renderMessages(true);
     }
@@ -1038,31 +1066,189 @@ public class MainActivity extends Activity {
             .show();
     }
 
+    private static final int REQ_PICK_AVATAR = 7101;
+    private static final int REQ_PICK_WALLPAPER = 7102;
+
+    private TextView makeFieldLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(Color.parseColor("#25D366"));
+        tv.setTextSize(12);
+        tv.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        lp.bottomMargin = dp(2);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private void pickImage(int reqCode) {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("image/*");
+            startActivityForResult(i, reqCode);
+        } catch (Exception e) {
+            toast("No se pudo abrir la galería: " + e.getMessage());
+        }
+    }
+
+    private File getAvatarFile(String waId) {
+        File dir = new File(getFilesDir(), "avatars");
+        if (!dir.exists()) dir.mkdirs();
+        String safe = (waId != null ? waId : "0").replaceAll("[^a-zA-Z0-9_]", "_");
+        return new File(dir, safe + ".png");
+    }
+
+    private File getWallpaperFile() {
+        return new File(getFilesDir(), "chat_wallpaper.jpg");
+    }
+
+    private void applyChatWallpaper() {
+        if (msgScroll == null) return;
+        File wf = getWallpaperFile();
+        if (wf.exists()) {
+            Bitmap bm = BitmapFactory.decodeFile(wf.getAbsolutePath());
+            if (bm != null) {
+                BitmapDrawable bd = new BitmapDrawable(getResources(), bm);
+                bd.setAlpha(95);
+                msgScroll.setBackgroundColor(C_BG);
+                msgScroll.setBackground(bd);
+                return;
+            }
+        }
+        msgScroll.setBackgroundColor(C_BG);
+    }
+
+    private Bitmap makeCircularBitmap(Bitmap src, int size) {
+        int w = src.getWidth(), h = src.getHeight();
+        int dim = Math.min(w, h);
+        Bitmap sq = Bitmap.createBitmap(src, (w - dim) / 2, (h - dim) / 2, dim, dim);
+        Bitmap scaled = Bitmap.createScaledBitmap(sq, size, size, true);
+        Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint);
+        paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+        canvas.drawBitmap(scaled, new Rect(0, 0, size, size), new Rect(0, 0, size, size), paint);
+        return out;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) return;
+            Bitmap bm = BitmapFactory.decodeStream(is);
+            if (bm == null) return;
+            if (requestCode == REQ_PICK_AVATAR && activeChatId != null) {
+                Bitmap circ = makeCircularBitmap(bm, 256);
+                try (FileOutputStream fos = new FileOutputStream(getAvatarFile(activeChatId))) {
+                    circ.compress(Bitmap.CompressFormat.PNG, 92, fos);
+                }
+                refreshChatHeader();
+                renderChats();
+                toast("Foto de perfil actualizada");
+            } else if (requestCode == REQ_PICK_WALLPAPER) {
+                int maxW = 1080;
+                if (bm.getWidth() > maxW) {
+                    int nh = (int) (bm.getHeight() * (maxW / (float) bm.getWidth()));
+                    bm = Bitmap.createScaledBitmap(bm, maxW, nh, true);
+                }
+                try (FileOutputStream fos = new FileOutputStream(getWallpaperFile())) {
+                    bm.compress(Bitmap.CompressFormat.JPEG, 82, fos);
+                }
+                applyChatWallpaper();
+                toast("Fondo de chat actualizado");
+            }
+        } catch (Exception e) {
+            toast("Error al guardar imagen: " + e.getMessage());
+        }
+    }
+
     private void openSettingsDialog() {
         ScrollView sv = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(12), dp(18), dp(6));
+        box.setPadding(dp(18), dp(12), dp(18), dp(8));
 
-        EditText phoneId = makeDialogInput("Meta Phone Number ID", InputType.TYPE_CLASS_TEXT);
+        EditText phoneId = makeDialogInput("Ej: 1475957302277833", InputType.TYPE_CLASS_TEXT);
         phoneId.setText(prefs.getString(K_PHONE_ID, ""));
-        EditText wabaId = makeDialogInput("Meta WABA ID (para plantillas)", InputType.TYPE_CLASS_TEXT);
+        EditText wabaId = makeDialogInput("Ej: 1496126519334109", InputType.TYPE_CLASS_TEXT);
         wabaId.setText(prefs.getString(K_WABA_ID, ""));
-        EditText token = makeDialogInput("Meta Access Token", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText token = makeDialogInput("EAA...", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         token.setText(prefs.getString(K_TOKEN, ""));
-        EditText syncUrl = makeDialogInput("URL Webhook Sync HTTPS (opcional, nube)", InputType.TYPE_TEXT_VARIATION_URI);
+        EditText syncUrl = makeDialogInput("https://.../sync", InputType.TYPE_TEXT_VARIATION_URI);
         syncUrl.setText(prefs.getString(K_SYNC_URL, ""));
-        EditText syncKey = makeDialogInput("API Key del Webhook Sync (opcional)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText syncKey = makeDialogInput("sync_...", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         syncKey.setText(prefs.getString(K_SYNC_KEY, ""));
         EditText prompt = makeDialogInput("Prompt IA global por defecto", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         prompt.setMinLines(3);
         prompt.setText(prefs.getString(K_PROMPT, "Eres un asistente comercial amable y directo en español."));
 
+        final boolean[] secretsVisible = {true};
+        TextView toggleVis = new TextView(this);
+        toggleVis.setText("Ocultar Token y Sync Key");
+        toggleVis.setTextColor(Color.parseColor("#8CF0D5"));
+        toggleVis.setTextSize(12);
+        toggleVis.setPadding(0, dp(4), 0, dp(8));
+        toggleVis.setOnClickListener(v -> {
+            secretsVisible[0] = !secretsVisible[0];
+            int mode = secretsVisible[0]
+                ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+                : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            token.setInputType(mode);
+            syncKey.setInputType(mode);
+            token.setSelection(token.getText().length());
+            syncKey.setSelection(syncKey.getText().length());
+            toggleVis.setText(secretsVisible[0] ? "Ocultar Token y Sync Key" : "Mostrar Token y Sync Key");
+        });
+
+        LinearLayout wallRow = new LinearLayout(this);
+        wallRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView btnPickWall = new TextView(this);
+        btnPickWall.setText("Elegir fondo de chat");
+        btnPickWall.setTextColor(Color.WHITE);
+        btnPickWall.setTextSize(12);
+        btnPickWall.setGravity(Gravity.CENTER);
+        btnPickWall.setBackground(roundRect(C_ME_BUB, dp(10)));
+        btnPickWall.setPadding(dp(12), dp(8), dp(12), dp(8));
+        btnPickWall.setOnClickListener(v -> pickImage(REQ_PICK_WALLPAPER));
+        LinearLayout.LayoutParams wlp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        wlp1.rightMargin = dp(6);
+        wallRow.addView(btnPickWall, wlp1);
+
+        TextView btnResetWall = new TextView(this);
+        btnResetWall.setText("Restaurar fondo");
+        btnResetWall.setTextColor(C_TEXT);
+        btnResetWall.setTextSize(12);
+        btnResetWall.setGravity(Gravity.CENTER);
+        btnResetWall.setBackground(roundRect(C_PANEL, dp(10)));
+        btnResetWall.setPadding(dp(12), dp(8), dp(12), dp(8));
+        btnResetWall.setOnClickListener(v -> {
+            File wf = getWallpaperFile();
+            if (wf.exists()) wf.delete();
+            applyChatWallpaper();
+            toast("Fondo restaurado");
+        });
+        wallRow.addView(btnResetWall, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        box.addView(makeFieldLabel("Meta Phone Number ID"));
         box.addView(phoneId);
+        box.addView(makeFieldLabel("Meta WABA ID (plantillas)"));
         box.addView(wabaId);
+        box.addView(makeFieldLabel("Meta Access Token"));
         box.addView(token);
+        box.addView(makeFieldLabel("URL Webhook Sync HTTPS"));
         box.addView(syncUrl);
+        box.addView(makeFieldLabel("API Key del Webhook Sync"));
         box.addView(syncKey);
+        box.addView(toggleVis);
+        box.addView(makeFieldLabel("Personalización"));
+        box.addView(wallRow);
+        box.addView(makeFieldLabel("Prompt IA global por defecto"));
         box.addView(prompt);
         sv.addView(box);
 
@@ -1124,6 +1310,17 @@ public class MainActivity extends Activity {
     }
 
     private void styleAvatar(TextView tv, String name, String seed) {
+        if (seed != null && !seed.isEmpty() && !"0".equals(seed)) {
+            File af = getAvatarFile(seed);
+            if (af.exists()) {
+                Bitmap bm = BitmapFactory.decodeFile(af.getAbsolutePath());
+                if (bm != null) {
+                    tv.setText("");
+                    tv.setBackground(new BitmapDrawable(getResources(), bm));
+                    return;
+                }
+            }
+        }
         String initial = "?";
         if (name != null && !name.trim().isEmpty()) {
             initial = name.trim().substring(0, 1).toUpperCase(Locale.getDefault());

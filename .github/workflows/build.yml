@@ -23,7 +23,20 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Decode Fixed Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/wabizpro.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/wabizpro.jks" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Debug APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon
 
       - name: Upload APK artifact
