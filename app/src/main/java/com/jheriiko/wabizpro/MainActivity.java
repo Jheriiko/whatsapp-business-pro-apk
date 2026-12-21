@@ -1,4 +1,6 @@
 package com.jheriiko.wabizpro;
+import java.util.Set;
+import java.util.HashSet;
 
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -184,6 +186,7 @@ public class MainActivity extends Activity {
         title.setTextColor(C_TEXT);
         title.setTextSize(20);
         title.setTypeface(null, Typeface.BOLD);
+        title.setOnClickListener(v -> openVaultPrompt());
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView btnSync = makeHeaderIcon("↻", v -> runCloudSync(true));
@@ -330,6 +333,7 @@ public class MainActivity extends Activity {
             return;
         }
         for (Models.ChatItem ch : chats) {
+            if (isInVault(ch.waId)) continue;
             chatsContainer.addView(buildChatRow(ch));
             View div = new View(this);
             div.setBackgroundColor(C_DIV);
@@ -565,6 +569,10 @@ public class MainActivity extends Activity {
         sendBtn.setGravity(Gravity.CENTER);
         sendBtn.setBackground(circle(C_ACCENT));
         sendBtn.setOnClickListener(v -> sendCurrentMessage());
+        sendBtn.setOnLongClickListener(v -> {
+            openScheduleDialog();
+            return true;
+        });
         composer.addView(sendBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
 
         col.addView(composer);
@@ -676,14 +684,7 @@ public class MainActivity extends Activity {
         blp.gravity = outgoing ? Gravity.END : Gravity.START;
         blp.setMargins(outgoing ? dp(56) : dp(2), 0, outgoing ? dp(2) : dp(56), 0);
 
-        if (isAi) {
-            TextView aiTag = new TextView(this);
-            aiTag.setText("IA");
-            aiTag.setTextColor(Color.parseColor("#8CF0D5"));
-            aiTag.setTextSize(10);
-            aiTag.setTypeface(null, Typeface.BOLD);
-            bubble.addView(aiTag);
-        }
+
 
         if (m.replyPreview != null && !m.replyPreview.isEmpty()) {
             TextView quote = new TextView(this);
@@ -830,6 +831,7 @@ public class MainActivity extends Activity {
     }
 
     private void runCloudSync(boolean notify) {
+        processScheduledMessages();
         String syncUrl = prefs.getString(K_SYNC_URL, "").trim();
         String syncKey = prefs.getString(K_SYNC_KEY, "").trim();
         if (syncUrl.isEmpty()) {
@@ -1326,7 +1328,19 @@ public class MainActivity extends Activity {
         btnPrompt.setTextSize(13);
         btnPrompt.setPadding(0, dp(8), 0, dp(4));
         btnPrompt.setOnClickListener(v -> openChatPromptDialog(waId));
+        TextView btnVault = new TextView(this);
+        boolean inV = isInVault(waId);
+        btnVault.setText(inV ? "Sacar de Bóveda secreta" : "Mover a Bóveda secreta");
+        btnVault.setTextColor(Color.parseColor("#FFB74D"));
+        btnVault.setTextSize(13);
+        btnVault.setPadding(0, dp(8), 0, dp(4));
+        btnVault.setOnClickListener(v -> {
+            toggleVault(waId);
+            renderChats();
+            toast(isInVault(waId) ? "Chat movido a Bóveda secreta" : "Chat restaurado a la lista");
+        });
         box.addView(btnPrompt);
+        box.addView(btnVault);
         sv.addView(box);
 
         new AlertDialog.Builder(this)
@@ -1341,6 +1355,164 @@ public class MainActivity extends Activity {
             })
             .setNegativeButton("Cerrar", null)
             .show();
+    }
+
+    // ==================== BÓVEDA SECRETA Y PROGRAMADOR ====================
+
+    private Set<String> getVaultSet() {
+        String raw = prefs.getString("vault_ids", "");
+        Set<String> set = new HashSet<>();
+        if (raw != null && !raw.trim().isEmpty()) {
+            for (String id : raw.split(",")) {
+                if (!id.trim().isEmpty()) set.add(id.trim());
+            }
+        }
+        return set;
+    }
+
+    private boolean isInVault(String waId) {
+        return waId != null && getVaultSet().contains(waId);
+    }
+
+    private void toggleVault(String waId) {
+        Set<String> set = getVaultSet();
+        if (set.contains(waId)) set.remove(waId);
+        else set.add(waId);
+        StringBuilder sb = new StringBuilder();
+        for (String id : set) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append(id);
+        }
+        prefs.edit().putString("vault_ids", sb.toString()).apply();
+    }
+
+    private void openVaultPrompt() {
+        String savedPin = prefs.getString("vault_pin", "");
+        EditText et = makeDialogInput(savedPin.isEmpty() ? "Crea tu PIN (4 dígitos)" : "Ingresa tu PIN", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        new AlertDialog.Builder(this)
+            .setTitle(savedPin.isEmpty() ? "Crear Bóveda secreta" : "Bóveda secreta")
+            .setView(et)
+            .setPositiveButton("Abrir", (d, w) -> {
+                String pin = et.getText().toString().trim();
+                if (pin.length() < 4) {
+                    toast("El PIN debe tener al menos 4 dígitos");
+                    return;
+                }
+                if (savedPin.isEmpty()) {
+                    prefs.edit().putString("vault_pin", pin).apply();
+                    toast("PIN creado");
+                    showVaultChatsDialog();
+                } else if (pin.equals(savedPin)) {
+                    showVaultChatsDialog();
+                } else {
+                    toast("PIN incorrecto");
+                }
+            })
+            .setNegativeButton("Cancelar", null)
+            .show();
+    }
+
+    private void showVaultChatsDialog() {
+        Set<String> ids = getVaultSet();
+        if (ids.isEmpty()) {
+            toast("La bóveda está vacía. Mueve un chat desde Info del contacto.");
+            return;
+        }
+        final String[] idArr = ids.toArray(new String[0]);
+        final String[] labels = new String[idArr.length];
+        for (int i = 0; i < idArr.length; i++) {
+            Models.ChatItem ch = db.getChat(idArr[i]);
+            labels[i] = ch != null ? ch.displayName() : ("+" + idArr[i]);
+        }
+        new AlertDialog.Builder(this)
+            .setTitle("Chats en Bóveda (" + idArr.length + ")")
+            .setItems(labels, (d, which) -> openChat(idArr[which]))
+            .setNegativeButton("Cerrar", null)
+            .show();
+    }
+
+    private void openScheduleDialog() {
+        if (activeChatId == null) return;
+        final String chatId = activeChatId;
+        final String initial = inputBox.getText().toString().trim();
+        EditText msgEt = makeDialogInput("Mensaje a programar", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        msgEt.setMinLines(2);
+        msgEt.setText(initial);
+        final String[] opts = {"En 1 minuto", "En 5 minutos", "En 15 minutos", "En 30 minutos", "En 1 hora", "En 3 horas", "En 24 horas"};
+        final long[] secs = {60L, 300L, 900L, 1800L, 3600L, 10800L, 86400L};
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(4));
+        box.addView(msgEt);
+        new AlertDialog.Builder(this)
+            .setTitle("Programar mensaje")
+            .setView(box)
+            .setItems(opts, (d, which) -> {
+                String txt = msgEt.getText().toString().trim();
+                if (txt.isEmpty()) {
+                    toast("Escribe el mensaje primero");
+                    return;
+                }
+                long dueTs = (System.currentTimeMillis() / 1000L) + secs[which];
+                try {
+                    JSONArray arr = new JSONArray(prefs.getString("scheduled_msgs", "[]"));
+                    JSONObject o = new JSONObject();
+                    o.put("chat", chatId);
+                    o.put("text", txt);
+                    o.put("due", dueTs);
+                    arr.put(o);
+                    prefs.edit().putString("scheduled_msgs", arr.toString()).apply();
+                    inputBox.setText("");
+                    toast("Programado: " + opts[which]);
+                } catch (Exception e) {
+                    toast("Error: " + e.getMessage());
+                }
+            })
+            .setNegativeButton("Cancelar", null)
+            .show();
+    }
+
+    private void processScheduledMessages() {
+        try {
+            String raw = prefs.getString("scheduled_msgs", "[]");
+            JSONArray arr = new JSONArray(raw);
+            if (arr.length() == 0) return;
+            long now = System.currentTimeMillis() / 1000L;
+            JSONArray keep = new JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                long due = o.optLong("due", Long.MAX_VALUE);
+                if (due <= now) {
+                    final String chatId = o.optString("chat", "");
+                    final String txt = o.optString("text", "");
+                    if (!chatId.isEmpty() && !txt.isEmpty()) {
+                        io.execute(() -> {
+                            Models.ApiResult res = getClient().sendText(chatId, txt, "");
+                            Models.MessageItem m = new Models.MessageItem();
+                            m.waMsgId = res.messageId != null && !res.messageId.isEmpty() ? res.messageId : ("sched_" + System.currentTimeMillis());
+                            m.chatId = chatId;
+                            m.role = "me";
+                            m.type = "text";
+                            m.text = txt;
+                            m.status = res.ok ? "sent" : "failed";
+                            m.error = res.ok ? "" : res.error;
+                            m.ts = System.currentTimeMillis() / 1000L;
+                            db.saveMessage(m, "", false);
+                            ui.post(() -> {
+                                if (chatId.equals(activeChatId)) renderMessages(true);
+                                else renderChats();
+                                toast(res.ok ? "Mensaje programado enviado" : ("Falló programado: " + res.error));
+                            });
+                        });
+                    }
+                } else {
+                    keep.put(o);
+                }
+            }
+            if (keep.length() != arr.length()) {
+                prefs.edit().putString("scheduled_msgs", keep.toString()).apply();
+            }
+        } catch (Exception ignored) {}
     }
 
     private void openSettingsDialog() {
