@@ -854,7 +854,7 @@ public class MainActivity extends Activity {
                     if (notify || hasChanges) {
                         if (inChat) {
                             refreshChatHeader();
-                            renderMessages(newCount > 0);
+                            renderMessages(count > 0);
                         } else {
                             renderChats();
                         }
