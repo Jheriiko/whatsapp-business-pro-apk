@@ -42,7 +42,7 @@ public class MetaCloudClient {
             JSONObject payload = new JSONObject();
             payload.put("messaging_product", "whatsapp");
             payload.put("recipient_type", "individual");
-            payload.put("to", sanitizePhone(toWaId));
+            putRecipient(payload, toWaId);
             payload.put("type", "text");
             JSONObject textObj = new JSONObject();
             textObj.put("preview_url", true);
@@ -68,7 +68,7 @@ public class MetaCloudClient {
         try {
             JSONObject payload = new JSONObject();
             payload.put("messaging_product", "whatsapp");
-            payload.put("to", sanitizePhone(toWaId));
+            putRecipient(payload, toWaId);
             payload.put("type", "reaction");
             JSONObject rx = new JSONObject();
             rx.put("message_id", targetMsgId);
@@ -87,7 +87,7 @@ public class MetaCloudClient {
         try {
             JSONObject payload = new JSONObject();
             payload.put("messaging_product", "whatsapp");
-            payload.put("to", sanitizePhone(toWaId));
+            putRecipient(payload, toWaId);
             payload.put("type", "template");
             JSONObject tpl = new JSONObject();
             tpl.put("name", templateName);
@@ -201,6 +201,26 @@ public class MetaCloudClient {
             if (err != null) return err.optString("message", raw);
         } catch (Exception ignored) {}
         return raw;
+    }
+
+    public static boolean isBsuid(String input) {
+        if (input == null) return false;
+        return input.trim().matches("^[A-Za-z]{2}\\.[A-Za-z0-9]+$");
+    }
+
+    public static String normalizeRecipient(String input) {
+        if (input == null) return "";
+        String t = input.trim();
+        if (isBsuid(t)) {
+            return t.substring(0, 2).toUpperCase(java.util.Locale.ROOT) + t.substring(2);
+        }
+        return sanitizePhone(t);
+    }
+
+    private static void putRecipient(JSONObject payload, String raw) throws Exception {
+        String norm = normalizeRecipient(raw);
+        if (isBsuid(norm)) payload.put("recipient", norm);
+        else payload.put("to", norm);
     }
 
     public static String sanitizePhone(String input) {

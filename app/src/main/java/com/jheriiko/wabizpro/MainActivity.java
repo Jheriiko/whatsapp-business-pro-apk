@@ -907,7 +907,7 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(18), dp(12), dp(18), dp(6));
 
-        EditText phone = makeDialogInput("Número con indicativo (ej: 573001234567)", InputType.TYPE_CLASS_PHONE);
+        EditText phone = makeDialogInput("Número (573001234567) o BSUID (CO.xxxx...)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         EditText name = makeDialogInput("Nombre del contacto (opcional)", InputType.TYPE_CLASS_TEXT);
         box.addView(phone);
         box.addView(name);
@@ -916,9 +916,13 @@ public class MainActivity extends Activity {
             .setTitle("Nuevo chat de WhatsApp")
             .setView(box)
             .setPositiveButton("Abrir", (d, w) -> {
-                String clean = MetaCloudClient.sanitizePhone(phone.getText().toString());
-                if (clean.length() < 8) {
-                    toast("Escribe un número válido con indicativo");
+                String raw = phone.getText().toString().trim();
+                boolean isBsuid = raw.matches("^[A-Za-z]{2}\\.[A-Za-z0-9]+$");
+                String clean = isBsuid
+                    ? (raw.substring(0, 2).toUpperCase(java.util.Locale.ROOT) + raw.substring(2))
+                    : MetaCloudClient.sanitizePhone(raw);
+                if (!isBsuid && clean.length() < 8) {
+                    toast("Escribe un número válido o BSUID (ej: CO.12345...)");
                     return;
                 }
                 db.ensureChat(clean, name.getText().toString().trim());
