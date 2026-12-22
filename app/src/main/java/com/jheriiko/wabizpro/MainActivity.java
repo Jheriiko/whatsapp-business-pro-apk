@@ -16,6 +16,10 @@ import android.net.Uri;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStreamReader;
+import java.io.BufferedReader;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -902,6 +906,130 @@ public class MainActivity extends Activity {
 
     // ==================== DIÁLOGOS ====================
 
+
+    private void openVcfPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+            "text/vcard", "text/x-vcard", "application/vcard", "text/plain"
+        });
+        try {
+            startActivityForResult(intent, REQ_PICK_VCF);
+        } catch (Exception e) {
+            Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+            fallback.addCategory(Intent.CATEGORY_OPENABLE);
+            fallback.setType("*/*");
+            startActivityForResult(Intent.createChooser(fallback, "Selecciona un archivo .vcf"), REQ_PICK_VCF);
+        }
+    }
+
+    private void importVcfContacts(final Uri uri) {
+        toast("Importando contactos...");
+        io.execute(() -> {
+            int imported = 0;
+            int skipped = 0;
+            Set<String> seen = new HashSet<>();
+            try (InputStream is = getContentResolver().openInputStream(uri)) {
+                if (is == null) throw new Exception("No se pudo abrir el archivo");
+                BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+                java.util.ArrayList<String> lines = new java.util.ArrayList<>();
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if ((line.startsWith(" ") || line.startsWith("\t")) && !lines.isEmpty()) {
+                        int last = lines.size() - 1;
+                        String prev = lines.get(last);
+                        if (prev.endsWith("=") && prev.toUpperCase(Locale.ROOT).contains("QUOTED-PRINTABLE")) {
+                            lines.set(last, prev.substring(0, prev.length() - 1) + line.trim());
+                        } else {
+                            lines.set(last, prev + line.substring(1));
+                        }
+                    } else {
+                        lines.add(line);
+                    }
+                }
+                boolean inCard = false;
+                String fn = "";
+                String nName = "";
+                java.util.ArrayList<String> phones = new java.util.ArrayList<>();
+                for (String raw : lines) {
+                    String up = raw.trim().toUpperCase(Locale.ROOT);
+                    if (up.equals("BEGIN:VCARD")) {
+                        inCard = true; fn = ""; nName = ""; phones.clear();
+                        continue;
+                    }
+                    if (up.equals("END:VCARD") && inCard) {
+                        String displayName = !fn.isEmpty() ? fn : nName;
+                        if (phones.isEmpty()) { skipped++; }
+                        for (String ph : phones) {
+                            String clean = MetaCloudClient.sanitizePhone(ph);
+                            if (clean.length() == 10 && clean.startsWith("3")) clean = "57" + clean;
+                            if (clean.length() < 8) { skipped++; continue; }
+                            if (!seen.add(clean)) { continue; }
+                            db.ensureChat(clean, displayName);
+                            imported++;
+                        }
+                        inCard = false;
+                        continue;
+                    }
+                    if (!inCard) continue;
+                    int colon = raw.indexOf(':');
+                    if (colon <= 0) continue;
+                    String keyPart = raw.substring(0, colon);
+                    String valPart = raw.substring(colon + 1).trim();
+                    String keyUpper = keyPart.toUpperCase(Locale.ROOT);
+                    boolean isQp = keyUpper.contains("QUOTED-PRINTABLE");
+                    if (isQp) valPart = decodeQuotedPrintableUtf8(valPart);
+                    String propName = keyUpper.split(";")[0];
+                    if (propName.equals("FN") && !valPart.isEmpty()) {
+                        fn = valPart;
+                    } else if (propName.equals("N") && nName.isEmpty() && !valPart.isEmpty()) {
+                        String[] parts = valPart.split(";");
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = parts.length - 1; i >= 0; i--) {
+                            String part = parts[i].trim();
+                            if (!part.isEmpty()) {
+                                if (sb.length() > 0) sb.append(" ");
+                                sb.append(part);
+                            }
+                        }
+                        nName = sb.toString();
+                    } else if (propName.equals("TEL") && !valPart.isEmpty()) {
+                        phones.add(valPart);
+                    }
+                }
+                final int fi = imported, fs = skipped;
+                ui.post(() -> {
+                    renderChats();
+                    toast("Importados: " + fi + " contactos" + (fs > 0 ? " (" + fs + " omitidos)" : ""));
+                });
+            } catch (Exception e) {
+                ui.post(() -> toast("Error al importar VCF: " + e.getMessage()));
+            }
+        });
+    }
+
+    private static String decodeQuotedPrintableUtf8(String s) {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c == '=' && i + 2 < s.length()) {
+                    String hex = s.substring(i + 1, i + 3);
+                    try {
+                        out.write(Integer.parseInt(hex, 16));
+                        i += 2;
+                        continue;
+                    } catch (NumberFormatException ignored) {}
+                }
+                out.write((byte) c);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return s;
+        }
+    }
+
     private void openNewChatDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -928,6 +1056,7 @@ public class MainActivity extends Activity {
                 db.ensureChat(clean, name.getText().toString().trim());
                 openChat(clean);
             })
+            .setNeutralButton("Importar .vcf", (d, w) -> openVcfPicker())
             .setNegativeButton("Cancelar", null)
             .show();
     }
@@ -1076,6 +1205,7 @@ public class MainActivity extends Activity {
     }
 
     private static final int REQ_PICK_AVATAR = 7101;
+    private static final int REQ_PICK_VCF = 7104;
     private static final int REQ_PICK_WALLPAPER = 7102;
     private static final int REQ_PICK_MY_AVATAR = 7103;
 
@@ -1150,6 +1280,10 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
+        if (requestCode == REQ_PICK_VCF) {
+            importVcfContacts(uri);
+            return;
+        }
         try (InputStream is = getContentResolver().openInputStream(uri)) {
             if (is == null) return;
             Bitmap bm = BitmapFactory.decodeStream(is);
