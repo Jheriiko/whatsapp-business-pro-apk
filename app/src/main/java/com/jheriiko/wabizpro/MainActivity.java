@@ -2170,4 +2170,212 @@ public class MainActivity extends Activity {
     private void toast(String msg) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
     }
+
+    private void openBackupMenuDialog() {
+        String[] options = new String[] {
+            "Exportar respaldo completo (JSON)",
+            "Importar respaldo (JSON)",
+            "Exportar contactos (VCF)",
+            "Exportar reporte (CSV)"
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("Respaldo y datos")
+            .setItems(options, (dialog, which) -> {
+                if (which == 0) {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("application/json");
+                    i.putExtra(Intent.EXTRA_TITLE, "vectra_backup.json");
+                    startActivityForResult(i, REQ_EXPORT_JSON);
+                } else if (which == 1) {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    startActivityForResult(i, REQ_IMPORT_JSON);
+                } else if (which == 2) {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("text/vcard");
+                    i.putExtra(Intent.EXTRA_TITLE, "vectra_contactos.vcf");
+                    startActivityForResult(i, REQ_EXPORT_VCF);
+                } else if (which == 3) {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("text/csv");
+                    i.putExtra(Intent.EXTRA_TITLE, "vectra_reporte.csv");
+                    startActivityForResult(i, REQ_EXPORT_CSV);
+                }
+            })
+            .setNegativeButton("Cerrar", null)
+            .show();
+    }
+
+    private void exportJsonBackup(Uri uri) {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("version", 1);
+            root.put("exportedAt", System.currentTimeMillis() / 1000L);
+
+            JSONArray chatsArr = new JSONArray();
+            for (Models.ChatItem ch : db.getAllChatsRaw()) {
+                JSONObject o = new JSONObject();
+                o.put("waId", ch.waId);
+                o.put("name", ch.name);
+                o.put("mode", ch.mode);
+                o.put("label", ch.label);
+                o.put("prompt", ch.prompt);
+                o.put("unread", ch.unread);
+                o.put("pinned", ch.pinned);
+                o.put("archived", ch.archived);
+                o.put("muted", ch.muted);
+                o.put("lastInboundTs", ch.lastInboundTs);
+                o.put("lastMsg", ch.lastMsg);
+                o.put("lastRole", ch.lastRole);
+                o.put("lastStatus", ch.lastStatus);
+                o.put("lastTs", ch.lastTs);
+                chatsArr.put(o);
+            }
+            root.put("chats", chatsArr);
+
+            JSONArray msgsArr = new JSONArray();
+            for (Models.MessageItem msg : db.getAllMessagesRaw()) {
+                JSONObject o = new JSONObject();
+                o.put("waMsgId", msg.waMsgId);
+                o.put("chatId", msg.chatId);
+                o.put("role", msg.role);
+                o.put("type", msg.type);
+                o.put("text", msg.text);
+                o.put("replyTo", msg.replyTo);
+                o.put("replyPreview", msg.replyPreview);
+                o.put("reaction", msg.reaction);
+                o.put("status", msg.status);
+                o.put("error", msg.error);
+                o.put("ts", msg.ts);
+                msgsArr.put(o);
+            }
+            root.put("messages", msgsArr);
+
+            try (OutputStream os = getContentResolver().openOutputStream(uri);
+                 OutputStreamWriter w = new OutputStreamWriter(os, java.nio.charset.StandardCharsets.UTF_8)) {
+                w.write(root.toString(2));
+            }
+            toast("Respaldo JSON exportado (" + chatsArr.length() + " chats, " + msgsArr.length() + " mensajes)");
+        } catch (Exception e) {
+            toast("Error exportando JSON: " + e.getMessage());
+        }
+    }
+
+    private void importJsonBackup(Uri uri) {
+        try (InputStream is = getContentResolver().openInputStream(uri);
+             BufferedReader br = new BufferedReader(new InputStreamReader(is, java.nio.charset.StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            JSONObject root = new JSONObject(sb.toString());
+
+            java.util.Map<String, String> names = new java.util.HashMap<>();
+            JSONArray chatsArr = root.optJSONArray("chats");
+            if (chatsArr != null) {
+                for (int i = 0; i < chatsArr.length(); i++) {
+                    JSONObject o = chatsArr.optJSONObject(i);
+                    if (o == null) continue;
+                    String waId = o.optString("waId", "");
+                    String name = o.optString("name", "");
+                    if (!waId.isEmpty()) names.put(waId, name);
+                }
+            }
+
+            int imported = 0;
+            JSONArray msgsArr = root.optJSONArray("messages");
+            if (msgsArr != null) {
+                for (int i = 0; i < msgsArr.length(); i++) {
+                    JSONObject o = msgsArr.optJSONObject(i);
+                    if (o == null) continue;
+                    Models.MessageItem msg = new Models.MessageItem();
+                    msg.waMsgId = o.optString("waMsgId", "");
+                    msg.chatId = o.optString("chatId", "");
+                    msg.role = o.optString("role", "in");
+                    msg.type = o.optString("type", "text");
+                    msg.text = o.optString("text", "");
+                    msg.replyTo = o.optString("replyTo", "");
+                    msg.replyPreview = o.optString("replyPreview", "");
+                    msg.reaction = o.optString("reaction", "");
+                    msg.status = o.optString("status", "sent");
+                    msg.error = o.optString("error", "");
+                    msg.ts = o.optLong("ts", System.currentTimeMillis() / 1000L);
+                    if (!msg.chatId.isEmpty()) {
+                        db.saveMessage(msg, names.getOrDefault(msg.chatId, ""), false);
+                        imported++;
+                    }
+                }
+            }
+            renderChats();
+            if (activeChatId != null) refreshChatHeader();
+            toast("Importacion completada: " + imported + " mensajes");
+        } catch (Exception e) {
+            toast("Error importando JSON: " + e.getMessage());
+        }
+    }
+
+    private void exportVcfContacts(Uri uri) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            int count = 0;
+            for (Models.ChatItem ch : db.getAllChatsRaw()) {
+                String waId = ch.waId != null ? ch.waId.trim() : "";
+                if (waId.isEmpty()) continue;
+                String fn = ch.displayName().replace("\n", " ").replace("\r", " ");
+                String phone = waId.startsWith("+") ? waId : ("+" + waId);
+                sb.append("BEGIN:VCARD\r\n");
+                sb.append("VERSION:3.0\r\n");
+                sb.append("FN:").append(fn).append("\r\n");
+                sb.append("TEL;TYPE=CELL:").append(phone).append("\r\n");
+                sb.append("END:VCARD\r\n");
+                count++;
+            }
+            try (OutputStream os = getContentResolver().openOutputStream(uri);
+                 OutputStreamWriter w = new OutputStreamWriter(os, java.nio.charset.StandardCharsets.UTF_8)) {
+                w.write(sb.toString());
+            }
+            toast("Contactos VCF exportados: " + count);
+        } catch (Exception e) {
+            toast("Error exportando VCF: " + e.getMessage());
+        }
+    }
+
+    private static String csvEsc(String v) {
+        if (v == null) return "";
+        String s = v.replace("\r", " ").replace("\n", " ").replace("\"", "\"\"");
+        return "\"" + s + "\"";
+    }
+
+    private void exportCsvReport(Uri uri) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            sb.append("\uFEFF");
+            sb.append("wa_id,nombre,modo,etiqueta,no_leidos,fijado,archivado,silenciado,ventana_24h,ultimo_ts,ultimo_mensaje\r\n");
+            int count = 0;
+            for (Models.ChatItem ch : db.getAllChatsRaw()) {
+                sb.append(csvEsc(ch.waId)).append(",");
+                sb.append(csvEsc(ch.displayName())).append(",");
+                sb.append(csvEsc(ch.mode)).append(",");
+                sb.append(csvEsc(ch.label)).append(",");
+                sb.append(ch.unread).append(",");
+                sb.append(ch.pinned ? "si" : "no").append(",");
+                sb.append(ch.archived ? "si" : "no").append(",");
+                sb.append(ch.muted ? "si" : "no").append(",");
+                sb.append(ch.isWindowOpen() ? "abierta" : "cerrada").append(",");
+                sb.append(ch.lastTs).append(",");
+                sb.append(csvEsc(ch.lastMsg)).append("\r\n");
+                count++;
+            }
+            try (OutputStream os = getContentResolver().openOutputStream(uri);
+                 OutputStreamWriter w = new OutputStreamWriter(os, java.nio.charset.StandardCharsets.UTF_8)) {
+                w.write(sb.toString());
+            }
+            toast("Reporte CSV exportado: " + count + " chats");
+        } catch (Exception e) {
+            toast("Error exportando CSV: " + e.getMessage());
+        }
+    }
 }
