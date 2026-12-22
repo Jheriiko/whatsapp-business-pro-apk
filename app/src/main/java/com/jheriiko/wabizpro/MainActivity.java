@@ -406,6 +406,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.topMargin = dp(3);
 
+        TextView msgTv = new TextView(this);
         boolean isMine = "me".equals(ch.lastRole) || "ai".equals(ch.lastRole);
         String bodyPreview = ch.lastMsg != null ? ch.lastMsg : "";
         if (isMine) {
