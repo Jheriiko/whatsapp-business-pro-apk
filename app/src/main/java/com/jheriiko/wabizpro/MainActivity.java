@@ -2002,6 +2002,29 @@ public class MainActivity extends Activity {
         bklp.bottomMargin = dp(8);
         btnBackup.setOnClickListener(v -> openBackupMenuDialog());
         box.addView(btnBackup, bklp);
+        TextView btnStats = new TextView(this);
+        btnStats.setText("Panel CRM y estadisticas");
+        btnStats.setTextColor(Color.WHITE);
+        btnStats.setTextSize(13);
+        btnStats.setGravity(Gravity.CENTER);
+        btnStats.setBackground(roundRect(Color.parseColor("#2A4D3E"), dp(10)));
+        btnStats.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stlp.bottomMargin = dp(8);
+        btnStats.setOnClickListener(v -> openStatsDialog());
+        box.addView(btnStats, stlp);
+
+        TextView btnQuick = new TextView(this);
+        btnQuick.setText("Respuestas rapidas");
+        btnQuick.setTextColor(Color.WHITE);
+        btnQuick.setTextSize(13);
+        btnQuick.setGravity(Gravity.CENTER);
+        btnQuick.setBackground(roundRect(Color.parseColor("#3B3A5E"), dp(10)));
+        btnQuick.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams qrlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qrlp.bottomMargin = dp(8);
+        btnQuick.setOnClickListener(v -> openQuickRepliesDialog());
+        box.addView(btnQuick, qrlp);
         btnOpenProfile.setText("Mi perfil (foto, nombre y estado)");
         btnOpenProfile.setTextColor(Color.WHITE);
         btnOpenProfile.setTextSize(13);
@@ -2377,5 +2400,185 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             toast("Error exportando CSV: " + e.getMessage());
         }
+    }
+
+    private void openStatsDialog() {
+        try {
+            java.util.List<Models.ChatItem> chats = db.getAllChatsRaw();
+            java.util.List<Models.MessageItem> msgs = db.getAllMessagesRaw();
+
+            int totalChats = chats.size();
+            int winOpen = 0, aiMode = 0, manualMode = 0, unreadTotal = 0, pinned = 0, archived = 0;
+            int lblNuevo = 0, lblCotizado = 0, lblAgendado = 0, lblCerrado = 0, lblSin = 0;
+
+            for (Models.ChatItem ch : chats) {
+                if (ch.isWindowOpen()) winOpen++;
+                if ("ai".equalsIgnoreCase(ch.mode)) aiMode++; else manualMode++;
+                unreadTotal += Math.max(0, ch.unread);
+                if (ch.pinned) pinned++;
+                if (ch.archived) archived++;
+                String lb = ch.label != null ? ch.label.trim().toLowerCase() : "";
+                if (lb.equals("nuevo")) lblNuevo++;
+                else if (lb.equals("cotizado")) lblCotizado++;
+                else if (lb.equals("agendado")) lblAgendado++;
+                else if (lb.equals("cerrado")) lblCerrado++;
+                else lblSin++;
+            }
+
+            int mIn = 0, mAi = 0, mMe = 0, mFail = 0;
+            for (Models.MessageItem mg : msgs) {
+                if ("in".equalsIgnoreCase(mg.role)) mIn++;
+                else if ("ai".equalsIgnoreCase(mg.role)) mAi++;
+                else if ("me".equalsIgnoreCase(mg.role)) mMe++;
+                if ("failed".equalsIgnoreCase(mg.status)) mFail++;
+            }
+
+            String summary =
+                "CHATS TOTALES: " + totalChats + "\n" +
+                "• Ventana 24h abierta: " + winOpen + " / cerrada: " + (totalChats - winOpen) + "\n" +
+                "• Modo IA ON: " + aiMode + " | Manual: " + manualMode + "\n" +
+                "• No leidos: " + unreadTotal + " | Fijados: " + pinned + " | Archivados: " + archived + "\n\n" +
+                "EMBUDO POR ETIQUETA\n" +
+                "• Nuevo: " + lblNuevo + "\n" +
+                "• Cotizado: " + lblCotizado + "\n" +
+                "• Agendado: " + lblAgendado + "\n" +
+                "• Cerrado: " + lblCerrado + "\n" +
+                "• Sin etiqueta: " + lblSin + "\n\n" +
+                "MENSAJES (" + msgs.size() + ")\n" +
+                "• Entrantes: " + mIn + "\n" +
+                "• Respondidos por IA: " + mAi + "\n" +
+                "• Respondidos manual: " + mMe + "\n" +
+                "• Fallidos: " + mFail;
+
+            new AlertDialog.Builder(this)
+                .setTitle("Panel CRM y estadisticas")
+                .setMessage(summary)
+                .setPositiveButton("Exportar CSV", (d, w) -> {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("text/csv");
+                    i.putExtra(Intent.EXTRA_TITLE, "reporte_crm.csv");
+                    startActivityForResult(i, REQ_EXPORT_CSV);
+                })
+                .setNegativeButton("Cerrar", null)
+                .show();
+        } catch (Exception e) {
+            toast("Error cargando estadisticas: " + e.getMessage());
+        }
+    }
+
+    private JSONArray loadQuickReplies() {
+        try {
+            String raw = prefs.getString("quick_replies_json", "[]");
+            return new JSONArray(raw);
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void saveQuickReplies(JSONArray arr) {
+        prefs.edit().putString("quick_replies_json", arr.toString()).apply();
+    }
+
+    private void openQuickReplyEditor(final int editIdx) {
+        JSONArray arr = loadQuickReplies();
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(18), dp(12), dp(18), dp(8));
+
+        EditText etTitle = new EditText(this);
+        etTitle.setHint("Titulo (ej: Saludo, Horario, Precios)");
+        EditText etBody = new EditText(this);
+        etBody.setHint("Texto de la respuesta rapida");
+        etBody.setMinLines(3);
+
+        if (editIdx >= 0 && editIdx < arr.length()) {
+            JSONObject cur = arr.optJSONObject(editIdx);
+            if (cur != null) {
+                etTitle.setText(cur.optString("title", ""));
+                etBody.setText(cur.optString("body", ""));
+            }
+        }
+        form.addView(etTitle);
+        form.addView(etBody);
+
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+            .setTitle(editIdx >= 0 ? "Editar respuesta rapida" : "Nueva respuesta rapida")
+            .setView(form)
+            .setPositiveButton("Guardar", (d, w) -> {
+                try {
+                    String t = etTitle.getText().toString().trim();
+                    String body = etBody.getText().toString().trim();
+                    if (t.isEmpty() || body.isEmpty()) {
+                        toast("Completa titulo y texto");
+                        return;
+                    }
+                    JSONObject item = new JSONObject();
+                    item.put("title", t);
+                    item.put("body", body);
+                    if (editIdx >= 0 && editIdx < arr.length()) {
+                        arr.put(editIdx, item);
+                    } else {
+                        arr.put(item);
+                    }
+                    saveQuickReplies(arr);
+                    toast("Respuesta guardada");
+                    openQuickRepliesDialog();
+                } catch (Exception e) {
+                    toast("Error guardando: " + e.getMessage());
+                }
+            })
+            .setNegativeButton("Cancelar", null);
+
+        if (editIdx >= 0 && editIdx < arr.length()) {
+            b.setNeutralButton("Eliminar", (d, w) -> {
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < arr.length(); i++) {
+                    if (i != editIdx) next.put(arr.opt(i));
+                }
+                saveQuickReplies(next);
+                toast("Respuesta eliminada");
+                openQuickRepliesDialog();
+            });
+        }
+        b.show();
+    }
+
+    private void openQuickRepliesDialog() {
+        JSONArray arr = loadQuickReplies();
+        String[] items = new String[arr.length() + 1];
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            items[i] = o != null ? o.optString("title", "Sin titulo") : "Sin titulo";
+        }
+        items[arr.length()] = "+ Nueva respuesta rapida";
+
+        new AlertDialog.Builder(this)
+            .setTitle("Respuestas rapidas")
+            .setItems(items, (d, which) -> {
+                if (which == arr.length()) {
+                    openQuickReplyEditor(-1);
+                    return;
+                }
+                JSONObject o = arr.optJSONObject(which);
+                if (o == null) return;
+                String title = o.optString("title", "");
+                String body = o.optString("body", "");
+                new AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setMessage(body)
+                    .setPositiveButton("Copiar", (d2, w2) -> {
+                        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("respuesta", body));
+                        }
+                        toast("Copiada al portapapeles");
+                    })
+                    .setNeutralButton("Editar", (d2, w2) -> openQuickReplyEditor(which))
+                    .setNegativeButton("Cerrar", null)
+                    .show();
+            })
+            .setNegativeButton("Cerrar", null)
+            .show();
     }
 }
