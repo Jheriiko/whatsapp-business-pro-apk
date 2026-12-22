@@ -137,23 +137,52 @@ public class DbHelper extends SQLiteOpenHelper {
         }
     }
 
+    private static int statusRank(String st) {
+        if (st == null) return 0;
+        switch (st) {
+            case "read": return 4;
+            case "delivered": return 3;
+            case "sent": return 2;
+            case "pending": return 1;
+            case "failed": return 1;
+            default: return 0;
+        }
+    }
+
     public synchronized void updateMessageStatus(String waMsgId, String status, String error) {
         if (waMsgId == null || waMsgId.isEmpty()) return;
         SQLiteDatabase db = getWritableDatabase();
+        String newSt = (status == null || status.isEmpty()) ? "delivered" : status.trim().toLowerCase();
+        String curChatId = "";
+        String curMsgSt = "";
+        Cursor c = db.rawQuery("SELECT chat_id, status FROM messages WHERE wa_msg_id = ?", new String[]{waMsgId});
+        if (c.moveToFirst()) {
+            curChatId = c.getString(0);
+            curMsgSt = c.getString(1);
+        }
+        c.close();
+
+        if (!"failed".equals(newSt) && statusRank(newSt) < statusRank(curMsgSt)) {
+            return;
+        }
+
         ContentValues cv = new ContentValues();
-        cv.put("status", status);
+        cv.put("status", newSt);
         cv.put("error", error != null ? error : "");
         db.update("messages", cv, "wa_msg_id = ?", new String[]{waMsgId});
 
-        Cursor c = db.rawQuery("SELECT chat_id FROM messages WHERE wa_msg_id = ?", new String[]{waMsgId});
-        if (c.moveToFirst()) {
-            String chatId = c.getString(0);
-            db.execSQL(
-                "UPDATE chats SET last_status = ? WHERE wa_id = ? AND last_role IN ('me','ai')",
-                new Object[]{status, chatId}
-            );
+        if (curChatId != null && !curChatId.isEmpty()) {
+            String curChatSt = "";
+            Cursor c2 = db.rawQuery("SELECT last_status FROM chats WHERE wa_id = ? AND last_role IN ('me','ai')", new String[]{curChatId});
+            if (c2.moveToFirst()) curChatSt = c2.getString(0);
+            c2.close();
+            if ("failed".equals(newSt) || statusRank(newSt) >= statusRank(curChatSt)) {
+                db.execSQL(
+                    "UPDATE chats SET last_status = ? WHERE wa_id = ? AND last_role IN ('me','ai')",
+                    new Object[]{newSt, curChatId}
+                );
+            }
         }
-        c.close();
     }
 
     public synchronized void updateReaction(String waMsgId, String emoji) {
