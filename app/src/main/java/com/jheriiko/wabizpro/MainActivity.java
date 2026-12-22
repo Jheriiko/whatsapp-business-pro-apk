@@ -406,10 +406,22 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.topMargin = dp(3);
 
-        String tick = ("me".equals(ch.lastRole) || "ai".equals(ch.lastRole)) ? tickSymbol(ch.lastStatus) + " " : "";
-        TextView msgTv = new TextView(this);
-        msgTv.setText(tick + (ch.lastMsg.isEmpty() ? "Sin mensajes aún" : ch.lastMsg));
-        msgTv.setTextColor("read".equals(ch.lastStatus) && !tick.isEmpty() ? C_TEXT : C_SUB);
+        boolean isMine = "me".equals(ch.lastRole) || "ai".equals(ch.lastRole);
+        String bodyPreview = ch.lastMsg != null ? ch.lastMsg : "";
+        if (isMine) {
+            String sym = tickSymbol(ch.lastStatus);
+            String full = sym + " " + bodyPreview;
+            android.text.SpannableString sp = new android.text.SpannableString(full);
+            int tickColor = C_SUB;
+            if ("read".equals(ch.lastStatus)) tickColor = C_TICK_READ;
+            else if ("failed".equals(ch.lastStatus)) tickColor = android.graphics.Color.parseColor("#FF5C5C");
+            sp.setSpan(new android.text.style.ForegroundColorSpan(tickColor), 0, sym.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            msgTv.setTextColor(C_SUB);
+            msgTv.setText(sp);
+        } else {
+            msgTv.setTextColor(C_SUB);
+            msgTv.setText(bodyPreview);
+        }
         msgTv.setTextSize(13);
         msgTv.setSingleLine(true);
         msgTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -856,7 +868,8 @@ public class MainActivity extends Activity {
         long since = prefs.getLong(K_SYNC_TS, 0L);
         io.execute(() -> {
             try {
-                JSONObject res = getClient().syncFromCloudWebhook(syncUrl, syncKey, since);
+                long querySince = Math.max(0L, since - 600L);
+                JSONObject res = getClient().syncFromCloudWebhook(syncUrl, syncKey, querySince);
                 if (res == null) return;
                 int newCount = 0;
                 long maxTs = since;
