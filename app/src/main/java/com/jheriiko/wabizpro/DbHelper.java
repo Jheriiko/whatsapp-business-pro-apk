@@ -210,6 +210,7 @@ public class DbHelper extends SQLiteOpenHelper {
                 if ("no_leidos".equals(filter) && ch.unread <= 0) continue;
                 if ("fijados".equals(filter) && !ch.pinned) continue;
                 if ("ia".equals(filter) && !"ai".equals(ch.mode)) continue;
+                if (filter != null && filter.startsWith("lbl_") && !filter.substring(4).equalsIgnoreCase(ch.label)) continue;
             }
             if (!q.isEmpty()) {
                 boolean match = ch.displayName().toLowerCase().contains(q)
@@ -230,6 +231,37 @@ public class DbHelper extends SQLiteOpenHelper {
             "SELECT * FROM messages WHERE chat_id = ? ORDER BY ts ASC, id ASC",
             new String[]{chatId}
         );
+        while (c.moveToNext()) {
+            Models.MessageItem m = new Models.MessageItem();
+            m.waMsgId = c.getString(c.getColumnIndexOrThrow("wa_msg_id"));
+            m.chatId = c.getString(c.getColumnIndexOrThrow("chat_id"));
+            m.role = c.getString(c.getColumnIndexOrThrow("role"));
+            m.type = c.getString(c.getColumnIndexOrThrow("type"));
+            m.text = c.getString(c.getColumnIndexOrThrow("text"));
+            m.replyTo = c.getString(c.getColumnIndexOrThrow("reply_to"));
+            m.replyPreview = c.getString(c.getColumnIndexOrThrow("reply_preview"));
+            m.reaction = c.getString(c.getColumnIndexOrThrow("reaction"));
+            m.status = c.getString(c.getColumnIndexOrThrow("status"));
+            m.error = c.getString(c.getColumnIndexOrThrow("error"));
+            m.ts = c.getLong(c.getColumnIndexOrThrow("ts"));
+            out.add(m);
+        }
+        c.close();
+        return out;
+    }
+
+
+    public synchronized List<Models.ChatItem> getAllChatsRaw() {
+        List<Models.ChatItem> out = new ArrayList<>();
+        Cursor c = getReadableDatabase().rawQuery("SELECT * FROM chats ORDER BY last_ts DESC", null);
+        while (c.moveToNext()) out.add(readChat(c));
+        c.close();
+        return out;
+    }
+
+    public synchronized List<Models.MessageItem> getAllMessagesRaw() {
+        List<Models.MessageItem> out = new ArrayList<>();
+        Cursor c = getReadableDatabase().rawQuery("SELECT * FROM messages ORDER BY ts ASC, id ASC", null);
         while (c.moveToNext()) {
             Models.MessageItem m = new Models.MessageItem();
             m.waMsgId = c.getString(c.getColumnIndexOrThrow("wa_msg_id"));

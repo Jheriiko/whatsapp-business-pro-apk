@@ -16,6 +16,8 @@ import android.net.Uri;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStreamWriter;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
@@ -83,6 +85,10 @@ public class MainActivity extends Activity {
         Color.parseColor("#EA580C"), Color.parseColor("#059669")
     };
 
+    private static final int REQ_EXPORT_JSON = 7105;
+    private static final int REQ_IMPORT_JSON = 7106;
+    private static final int REQ_EXPORT_VCF  = 7107;
+    private static final int REQ_EXPORT_CSV  = 7108;
     private static final String PREFS = "wabiz_pro_prefs";
     private static final String K_PHONE_ID = "meta_phone_id";
     private static final String K_WABA_ID  = "meta_waba_id";
@@ -275,6 +281,10 @@ public class MainActivity extends Activity {
             {"no_leidos", "No leídos"},
             {"fijados", "Fijados"},
             {"ia", "IA Activa"},
+            {"lbl_Nuevo", "Nuevo"},
+            {"lbl_Cotizado", "Cotizado"},
+            {"lbl_Agendado", "Agendado"},
+            {"lbl_Cerrado", "Cerrado"},
             {"archivados", "Archivados"}
         };
         for (String[] d : defs) {
@@ -1284,6 +1294,10 @@ public class MainActivity extends Activity {
             importVcfContacts(uri);
             return;
         }
+        if (requestCode == REQ_EXPORT_JSON) { exportJsonBackup(uri); return; }
+        if (requestCode == REQ_IMPORT_JSON) { importJsonBackup(uri); return; }
+        if (requestCode == REQ_EXPORT_VCF)  { exportVcfContacts(uri); return; }
+        if (requestCode == REQ_EXPORT_CSV)  { exportCsvReport(uri); return; }
         try (InputStream is = getContentResolver().openInputStream(uri)) {
             if (is == null) return;
             Bitmap bm = BitmapFactory.decodeStream(is);
@@ -1698,6 +1712,12 @@ public class MainActivity extends Activity {
         box.addView(makeFieldLabel("Nombre del contacto"));
         box.addView(nameEt);
 
+        EditText notesEt = makeDialogInput("Notas internas (solo visibles para ti)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        notesEt.setMinLines(2);
+        notesEt.setText(prefs.getString("note_" + waId, ""));
+        box.addView(makeFieldLabel("Notas internas (no se envían)"));
+        box.addView(notesEt);
+
         TextView btnPrompt = new TextView(this);
         btnPrompt.setText("Editar Prompt IA de este chat");
         btnPrompt.setTextColor(Color.parseColor("#8CF0D5"));
@@ -1725,6 +1745,7 @@ public class MainActivity extends Activity {
             .setPositiveButton("Guardar", (d, w) -> {
                 String newName = nameEt.getText().toString().trim();
                 db.setChatText(waId, "name", newName);
+                prefs.edit().putString("note_" + waId, notesEt.getText().toString().trim()).apply();
                 refreshChatHeader();
                 renderChats();
                 toast("Contacto actualizado");
@@ -1970,6 +1991,17 @@ public class MainActivity extends Activity {
         box.addView(syncKey);
         box.addView(toggleVis);
         TextView btnOpenProfile = new TextView(this);
+        TextView btnBackup = new TextView(this);
+        btnBackup.setText("Respaldo y datos (JSON / CSV / VCF)");
+        btnBackup.setTextColor(Color.WHITE);
+        btnBackup.setTextSize(13);
+        btnBackup.setGravity(Gravity.CENTER);
+        btnBackup.setBackground(roundRect(Color.parseColor("#1D3549"), dp(10)));
+        btnBackup.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams bklp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bklp.bottomMargin = dp(8);
+        btnBackup.setOnClickListener(v -> openBackupMenuDialog());
+        box.addView(btnBackup, bklp);
         btnOpenProfile.setText("Mi perfil (foto, nombre y estado)");
         btnOpenProfile.setTextColor(Color.WHITE);
         btnOpenProfile.setTextSize(13);
